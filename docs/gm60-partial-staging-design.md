@@ -50,10 +50,10 @@ AC: "Contrat définit erreurs typed, redaction, secrets, progress, locking par r
 | Locking per repository | Partial | One global `mutation` mutex; one repository is open at a time, so it is per repository in practice |
 | Written contract, fake-executable contract tests | Missing | No contract document; tests use the real Git |
 
-Verdict: GM-56 stays Backlog. It does **not** block GM-73/74: partial staging needs stdin input, timeout, output cap
-and the mutation lock, all covered. Typed errors, progress and generic cancellation are not used by a sub-second
-`git apply`. Proposal for its owner: rescope GM-56 to "document the existing runner contract" plus the Unix kill-tree
-gap, and move typed errors and progress to the stories that need them.
+Verdict: GM-56 does **not** block GM-73/74: partial staging needs stdin input, timeout, output cap and the mutation
+lock, all covered. Typed errors, progress and generic cancellation are not used by a sub-second `git apply`.
+Owner decision (2026-11-28): GM-56 is closed as superseded, its acceptance criteria not met; typed errors and progress
+go to the stories that need them, the Unix kill-tree gap to a small task if it ever matters.
 
 ### GM-58 (T3.2.1, byte-safe porcelain fixtures)
 
@@ -70,8 +70,9 @@ staged, unstaged, untracked, rename, conflict, unusual names, generated in tempo
 | Rename | Partial | Synthetic record only; no `git mv` fixture |
 | Unusual names in a real repository (spaces, Unicode, non-UTF-8 on Unix) | Missing | Unicode and spaces are covered for clone paths only |
 
-Verdict: GM-58 stays Backlog. It does not block the design. GM-73 adds the fixtures partial staging needs (rename,
-Unicode and spaces, section 8), which also close most of the GM-58 gap; GM-58 can then be reconciled on that evidence.
+Verdict: GM-58 stays Backlog and does not block the design. Owner decision (2026-11-28): the GM-60 dependency on
+GM-58 is removed (it formed a loop GM-60 -> GM-58 -> GM-73 -> GM-60); GM-73 adds the missing fixtures (real rename,
+Unicode and spaces, clean repository, section 8) and GM-58 is reconciled on that evidence.
 
 ## 4. Rust model
 
@@ -288,13 +289,14 @@ Git itself has no config that adds a sign-off on `git commit` (`format.signOff` 
 | B. Accept and document the deviation | A note in ADR-001 and the release notes | Users relying on a trailer (DCO checks, review policy) lose it without notice |
 | C. Full feature with a settings screen | New UI, out of US3.4 scope | Full parity |
 
-Recommendation: **A**, done in GM-76 before the Story reviews, because the loss is silent and lands in commits that
-cannot be fixed after a push; C can follow as its own story. The owner removed this code in PR #7, so this needs the
-owner's decision; GM-60 does not implement it.
+Owner decision (2026-11-28): **B**. The sign-off is not used; GitMiro Rust does not read `.git/gitnuro` and adds no
+trailer. This is an accepted deviation from the Kotlin app, recorded here for US3.4 acceptance criterion 5. GPG/SSH
+commit signing is unaffected: `git commit` still honors the user's Git configuration.
 
-## 11. Remaining risks and owner decisions
+## 11. Decisions and remaining risks
 
-- Owner: sign-off option (section 10); rescope of GM-56 and GM-58 (section 3); acceptance of the external-writer
-  limit (section 7).
+- Owner decisions (2026-11-28): architecture approved, external-writer limit and the non-UTF-8 content refusal
+  accepted for the first version (section 7, section 6); GM-56 closed and the GM-58 dependency removed (section 3);
+  sign-off deviation accepted (section 10).
 - GM-73: the `Subproject commit` misclassification (section 4) is a pre-existing bug fixed on the way.
 - Mode-change behavior is designed but not verified on Windows; GM-73 needs a macOS run of that test.
