@@ -798,3 +798,70 @@ fn reports_a_real_rename_with_unicode_and_spaces_and_stages_its_new_side_by_hunk
     assert_eq!(index(&repo, new), b"r1\nr2\nr3\nr4\n");
     assert!(status.unstaged.is_empty());
 }
+
+#[test]
+fn offers_no_hunks_for_a_type_change_from_an_empty_file() {
+    let repo = TempRepo::new();
+    repo.commit_file("empty", "", "base");
+    let head = String::from_utf8(repo.git(&["rev-parse", "HEAD"]).stdout).unwrap();
+    fs::write(repo.path.join("target-blob"), "target").unwrap();
+    let blob = String::from_utf8(repo.git(&["hash-object", "-w", "target-blob"]).stdout).unwrap();
+    fs::remove_file(repo.path.join("target-blob")).unwrap();
+
+    // Empty file -> symlink: a deletion without hunk, then a creation with one.
+    repo.git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("120000,{},empty", blob.trim()),
+    ]);
+    let shown = diff(&repo, "empty", STAGED);
+    assert!(matches!(shown.kind, FileDiffKind::Text));
+    assert!(shown.hunks.is_empty(), "{:?}", shown.patch);
+    let result = apply_selection(
+        &repo.path,
+        b"empty",
+        STAGED,
+        shown.snapshot.as_deref().unwrap(),
+        &[lines(0, &[0])],
+    );
+    assert_refused(result, "Invalid selection");
+
+    // Empty file -> gitlink: classified as a submodule although the first header is a regular file's.
+    repo.git(&[
+        "update-index",
+        "--cacheinfo",
+        &format!("160000,{},empty", head.trim()),
+    ]);
+    assert!(matches!(
+        diff(&repo, "empty", STAGED).kind,
+        FileDiffKind::Submodule
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn stages_a_hunk_of_a_non_utf8_name_with_quote_path_off() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let repo = TempRepo::new();
+    repo.git(&["config", "core.quotePath", "false"]);
+    let name = b"caf\xe9.txt";
+    let file = repo.path.join(OsStr::from_bytes(name));
+    fs::write(&file, "a\n").unwrap();
+    repo.git(&["add", "--all"]);
+    repo.git(&["commit", "--quiet", "-m", "base"]);
+    fs::write(&file, "b\n").unwrap();
+    let shown = file_diff(&repo.path, name, UNSTAGED).unwrap();
+    assert!(matches!(shown.kind, FileDiffKind::Text));
+    apply_selection(
+        &repo.path,
+        name,
+        UNSTAGED,
+        shown.snapshot.as_deref().unwrap(),
+        &[whole(&shown, 0)],
+    )
+    .unwrap();
+    let entry = repo.git(&["ls-files", "--stage", "-z"]).stdout;
+    let id = String::from_utf8(entry[7..47].to_vec()).unwrap();
+    assert_eq!(repo.git(&["cat-file", "blob", &id]).stdout, b"b\n");
+}

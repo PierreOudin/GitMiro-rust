@@ -940,6 +940,9 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
     let mut args = vec![
         "-c",
         "diff.suppressBlankEmpty=false",
+        // Raw non-UTF-8 path bytes in the header would make the diff look binary.
+        "-c",
+        "core.quotePath=true",
         "--literal-pathspecs",
         "diff",
     ];
@@ -994,8 +997,10 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         });
     };
     let snapshot = diff_header(&patch).to_owned();
-    // By mode, not by text: `--submodule=short` prints a gitlink as a `Subproject commit <id>` text line.
-    let (kind, hunks) = if header_modes(&snapshot).any(|mode| mode == "160000") {
+    // By mode, not by text: `--submodule=short` prints a gitlink as a `Subproject commit <id>` text line. The whole
+    // patch is scanned, since a type change prints a second file header after the first one's hunks; hunk lines
+    // start with ' ', '+' or '-', so they never look like a mode line.
+    let (kind, hunks) = if header_modes(&patch).any(|mode| mode == "160000") {
         (FileDiffKind::Submodule, Vec::new())
     } else {
         (FileDiffKind::Text, parse_hunks(&patch).unwrap_or_default())
@@ -1037,7 +1042,17 @@ fn header_modes(header: &str) -> impl Iterator<Item = &str> {
 
 /// The hunks of a one-file diff, or `None` when it is not exactly one file's hunks with matching line counts.
 fn parse_hunks(patch: &str) -> Option<Vec<Hunk>> {
-    let body = &patch[diff_header(patch).len()..];
+    let header = diff_header(patch);
+    // A type change from an empty file: the deletion has no hunk, so the header holds both files' headers.
+    if header
+        .lines()
+        .filter(|line| line.starts_with("diff --git "))
+        .count()
+        > 1
+    {
+        return None;
+    }
+    let body = &patch[header.len()..];
     let mut hunks: Vec<Hunk> = Vec::new();
     if body.is_empty() {
         return Some(hunks);
@@ -1158,13 +1173,16 @@ fn selection_patch(
         return Err(invalid());
     }
     if header_modes(header).any(|mode| mode == "160000" || mode == "120000") {
-        return Err("Submodules and symbolic links can only be staged as a whole file".to_owned());
+        return Err(
+            "Submodules and symbolic links can only be staged or unstaged as a whole file"
+                .to_owned(),
+        );
     }
     if header
         .lines()
         .any(|line| line.starts_with("deleted file mode "))
     {
-        return Err("A deleted file can only be staged as a whole file".to_owned());
+        return Err("A deleted file can only be staged or unstaged as a whole file".to_owned());
     }
     let new_file_mode = header
         .lines()
@@ -1295,7 +1313,8 @@ fn apply_selection(
         FileDiffKind::Conflict => return Err("Resolve the conflict first".to_owned()),
         FileDiffKind::Binary | FileDiffKind::Submodule => {
             return Err(
-                "Binary files and submodules can only be staged as a whole file".to_owned(),
+                "Binary files and submodules can only be staged or unstaged as a whole file"
+                    .to_owned(),
             );
         }
     }
@@ -1306,7 +1325,7 @@ fn apply_selection(
     let patch = selection_patch(path_bytes, snapshot, &diff.hunks, selection, unstage)?;
     if has_filter_attribute(path, path_bytes)? {
         return Err(
-            "Files with a filter attribute (such as Git LFS) can only be staged as a whole file"
+            "Files with a filter attribute (such as Git LFS) can only be staged or unstaged as a whole file"
                 .to_owned(),
         );
     }
