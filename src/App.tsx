@@ -258,7 +258,7 @@ function App() {
         for (let offset = 1; offset <= panes.length; offset++) {
           const pane = panes[(start + step * offset + panes.length * offset) % panes.length];
           const target = pane.querySelector<HTMLElement>(".reference-item-selected")
-            ?? pane.querySelector<HTMLElement>("button:not(:disabled), select, textarea:not(:disabled)");
+            ?? pane.querySelector<HTMLElement>("button:not(:disabled), textarea:not(:disabled)");
           if (target) return target.focus(); // skip a pane with nothing to focus (no references yet)
         }
       }
@@ -363,10 +363,7 @@ function App() {
     statusRefreshRef.current++;
     setStatusError(null);
     diffRequestRef.current++;
-    if (commitPersistTimerRef.current !== null) {
-      window.clearTimeout(commitPersistTimerRef.current);
-      commitPersistTimerRef.current = null;
-    }
+    clearPersistTimer();
     setCommitMessage(opened.commit.draft);
     setIsAmend(false);
     setCommitError(null);
@@ -386,12 +383,17 @@ function App() {
       recentRepositoryRefs.current[index] ?? recentRepositoryRefs.current[index - 1] ?? document.getElementById("recent-filter");
   }
 
+  function clearPersistTimer() {
+    if (commitPersistTimerRef.current !== null) window.clearTimeout(commitPersistTimerRef.current);
+    commitPersistTimerRef.current = null;
+  }
+
   function changeCommitMessage(message: string) {
     setCommitMessage(message);
     setCommitError(null);
     const targetPath = repository?.path;
     if (!targetPath) return;
-    if (commitPersistTimerRef.current !== null) window.clearTimeout(commitPersistTimerRef.current);
+    clearPersistTimer();
     commitPersistTimerRef.current = window.setTimeout(() => {
       commitPersistTimerRef.current = null;
       void invoke("persist_commit_message", { path: targetPath, message }).catch((error) => {
@@ -430,10 +432,7 @@ function App() {
     focusTargetRef.current = () => document.getElementById("commit-message"); // disabled while committing
     const targetPath = repository.path;
     statusRefreshRef.current++; // a status read that started before the commit would show the old index
-    if (commitPersistTimerRef.current !== null) {
-      window.clearTimeout(commitPersistTimerRef.current);
-      commitPersistTimerRef.current = null;
-    }
+    clearPersistTimer();
     try {
       await invoke("persist_commit_message", { path: targetPath, message: commitMessage });
       const updated = await invoke<RepositorySummary>("commit_repository", {
@@ -569,38 +568,37 @@ function App() {
   function backToHistory() {
     const selection = selectedDiffRef.current;
     closeFileDiff();
+    // Falls back to the message box when that Diff button is gone (see the focus effect).
     focusTargetRef.current = () =>
-      (selection && document.getElementById(`diff-${selection.group}-${selection.pathBytes.join("-")}`))
-      ?? document.getElementById("history-branch-filter");
+      selection && document.getElementById(`diff-${selection.group}-${selection.pathBytes.join("-")}`);
   }
 
-  async function changeStatusEntry(entry: StatusEntry, action: "stage" | "unstage") {
+  // Runs a stage, unstage or resolve command on `pathBytes`, then shows the new status; a diff open on that file
+  // follows it into `nextGroup`.
+  async function changeStatus(
+    command: string,
+    args: Record<string, unknown>,
+    pathBytes: number[],
+    nextGroup: StatusGroup,
+    [running, done]: [string, string],
+    focusTarget: () => HTMLElement | null | undefined,
+  ) {
     if (!repository || changingStatusRef.current || committingRef.current) return;
     const targetPath = repository.path;
     changingStatusRef.current = true;
     setChangingStatus(true);
     const requestId = ++statusRefreshRef.current;
     setStatusError(null);
-    setActivity(`${action === "stage" ? "Staging" : "Unstaging"} ${entry.path}…`);
-    // The entry leaves its list: keep the focus on the same row of that list, which now holds the next entry.
-    const group = action === "stage" ? "unstaged" : "staged";
-    const index = repository.status[group].indexOf(entry);
-    focusTargetRef.current = () => {
-      const buttons = document.querySelectorAll<HTMLElement>(`button[data-group="${group}"]`);
-      return buttons[Math.min(index, buttons.length - 1)];
-    };
+    setActivity(running);
+    focusTargetRef.current = focusTarget;
     try {
-      const status = await invoke<RepositoryStatus>(`${action}_status_entry`, {
-        path: targetPath,
-        pathBytes: entry.path_bytes,
-      });
+      const status = await invoke<RepositoryStatus>(command, { path: targetPath, pathBytes, ...args });
       if (requestId === statusRefreshRef.current) {
-        setActivity(`${action === "stage" ? "Staged" : "Unstaged"} ${entry.path}`);
+        setActivity(done);
         setRepository((current) => current?.path === targetPath ? { ...current, status } : current);
         const currentSelection = selectedDiffRef.current;
-        if (currentSelection && samePathBytes(currentSelection.pathBytes, entry.path_bytes)) {
-          const nextGroup = action === "stage" ? "staged" : "unstaged";
-          const updatedEntry = status[nextGroup].find((candidate) => samePathBytes(candidate.path_bytes, entry.path_bytes));
+        if (currentSelection && samePathBytes(currentSelection.pathBytes, pathBytes)) {
+          const updatedEntry = status[nextGroup].find((candidate) => samePathBytes(candidate.path_bytes, pathBytes));
           if (updatedEntry) void viewFileDiff(updatedEntry, nextGroup);
           else closeFileDiff();
         }
@@ -616,40 +614,26 @@ function App() {
     }
   }
 
-  async function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
-    if (!repository || changingStatusRef.current || committingRef.current) return;
-    const targetPath = repository.path;
-    changingStatusRef.current = true;
-    setChangingStatus(true);
-    const requestId = ++statusRefreshRef.current;
-    setStatusError(null);
-    setActivity("Resolving the conflict…");
-    focusTargetRef.current = () => document.getElementById("commit-message"); // the Keep buttons are replaced
-    try {
-      const status = await invoke<RepositoryStatus>("resolve_conflict_file", {
-        path: targetPath,
-        pathBytes,
-        side,
-      });
-      if (requestId === statusRefreshRef.current) {
-        setActivity(`Conflict resolved with the ${side} side and staged`);
-        setRepository((current) => current?.path === targetPath ? { ...current, status } : current);
-        const currentSelection = selectedDiffRef.current;
-        if (currentSelection && samePathBytes(currentSelection.pathBytes, pathBytes)) {
-          const resolvedEntry = status.staged.find((candidate) => samePathBytes(candidate.path_bytes, pathBytes));
-          if (resolvedEntry) void viewFileDiff(resolvedEntry, "staged");
-          else closeFileDiff();
-        }
-      }
-    } catch (error) {
-      if (requestId === statusRefreshRef.current) {
-        setStatusError(String(error));
-        setActivity("");
-      }
-    } finally {
-      changingStatusRef.current = false;
-      setChangingStatus(false);
-    }
+  function changeStatusEntry(entry: StatusEntry, action: "stage" | "unstage") {
+    // The entry leaves its list: keep the focus on the same row of that list, which now holds the next entry.
+    const [group, nextGroup] = action === "stage" ? ["unstaged", "staged"] as const : ["staged", "unstaged"] as const;
+    const index = repository?.status[group].indexOf(entry) ?? 0;
+    const [running, done] = action === "stage" ? ["Staging", "Staged"] : ["Unstaging", "Unstaged"];
+    void changeStatus(`${action}_status_entry`, {}, entry.path_bytes, nextGroup, [`${running} ${entry.path}…`, `${done} ${entry.path}`], () => {
+      const buttons = document.querySelectorAll<HTMLElement>(`button[data-group="${group}"]`);
+      return buttons[Math.min(index, buttons.length - 1)];
+    });
+  }
+
+  function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
+    void changeStatus(
+      "resolve_conflict_file",
+      { side },
+      pathBytes,
+      "staged",
+      ["Resolving the conflict…", `Conflict resolved with the ${side} side and staged`],
+      () => document.getElementById("commit-message"), // the Keep buttons are replaced
+    );
   }
 
   return (
@@ -767,24 +751,6 @@ function App() {
                 <>
                   <div className="commit-history-heading">
                     <h2>Commit history</h2>
-                    <label htmlFor="history-branch-filter">Reference</label>
-                    <select
-                      id="history-branch-filter"
-                      value={historyFilter}
-                      onChange={(event) => setHistoryFilter(event.target.value)}
-                    >
-                      <option value="">All references</option>
-                      {REFERENCE_GROUPS.map(({ kind, label }) => (
-                        <optgroup label={label} key={kind}>
-                          {repository.history_refs.references
-                            .filter((reference) => reference.kind === kind)
-                            .map((reference) => {
-                              const key = referenceKey(reference);
-                              return <option value={key} key={key}>{reference.name}</option>;
-                            })}
-                        </optgroup>
-                      ))}
-                    </select>
                   </div>
                   {repository.commits.length ? (
                     <div className="commit-history" onScroll={loadMoreWhenScrolledToEnd} style={{ "--graph-width": `${Math.max(40, repository.commits.reduce((widest, { lane }) => Math.max(widest, lane), 0) * GRAPH_LANE_WIDTH + 36)}px` } as CSSProperties}>

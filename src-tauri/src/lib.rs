@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -219,11 +219,7 @@ struct CommitPage {
     graph_state: GraphState,
 }
 
-fn read_capped(mut reader: impl Read, limit: usize) -> io::Result<(Vec<u8>, bool)> {
-    read_capped_signaling(&mut reader, limit, None)
-}
-
-fn read_capped_signaling(
+fn read_capped(
     mut reader: impl Read,
     limit: usize,
     overflow: Option<Arc<AtomicBool>>,
@@ -248,57 +244,28 @@ fn read_capped_signaling(
     Ok((bytes, truncated))
 }
 
-fn collect_output(mut child: Child) -> Result<Output, String> {
-    collect_output_with_input(&mut child, None)
+/// How `collect_output` feeds and bounds a Git process. The default: no input, at most `MAX_GIT_STDOUT_BYTES` of
+/// output (more is an error), `GIT_TIMEOUT`.
+struct Collect<'a> {
+    input: Option<&'a [u8]>,
+    /// Keep the first `stdout_limit` bytes instead of failing.
+    allow_truncated_stdout: bool,
+    /// Stop Git as soon as its output passes `stdout_limit`.
+    kill_on_truncated_stdout: bool,
+    stdout_limit: usize,
+    stop: Stop<'a>,
 }
 
-fn collect_output_with_input(child: &mut Child, input: Option<&[u8]>) -> Result<Output, String> {
-    collect_output_inner(
-        child,
-        input,
-        false,
-        false,
-        MAX_GIT_STDOUT_BYTES,
-        GIT_TIMEOUT,
-    )
-    .map(|(output, _)| output)
-}
-
-fn collect_output_with_truncated_stdout(child: Child) -> Result<(Output, bool), String> {
-    let mut child = child;
-    collect_output_inner(
-        &mut child,
-        None,
-        true,
-        false,
-        MAX_GIT_STDOUT_BYTES,
-        GIT_TIMEOUT,
-    )
-}
-
-fn collect_output_killing_on_truncation(child: Child) -> Result<Output, String> {
-    let mut child = child;
-    collect_output_inner(
-        &mut child,
-        None,
-        false,
-        true,
-        MAX_GIT_STDOUT_BYTES,
-        GIT_TIMEOUT,
-    )
-    .map(|(output, _)| output)
-}
-
-fn collect_output_capped_and_killing_on_truncation(child: Child) -> Result<(Output, bool), String> {
-    let mut child = child;
-    collect_output_inner(
-        &mut child,
-        None,
-        true,
-        true,
-        MAX_GIT_STDOUT_BYTES,
-        GIT_TIMEOUT,
-    )
+impl Default for Collect<'_> {
+    fn default() -> Self {
+        Self {
+            input: None,
+            allow_truncated_stdout: false,
+            kill_on_truncated_stdout: false,
+            stdout_limit: MAX_GIT_STDOUT_BYTES,
+            stop: Stop::After(GIT_TIMEOUT),
+        }
+    }
 }
 
 /// Stops Git and the processes it started (a hook, a filter, a signing program, a clone's transport and index-pack):
@@ -350,39 +317,22 @@ fn drained(
     }
 }
 
-fn collect_output_inner(
-    child: &mut Child,
-    input: Option<&[u8]>,
-    allow_truncated_stdout: bool,
-    kill_on_truncated_stdout: bool,
-    stdout_limit: usize,
-    timeout: Duration,
-) -> Result<(Output, bool), String> {
-    collect_output_until(
-        child,
-        input,
-        allow_truncated_stdout,
-        kill_on_truncated_stdout,
-        stdout_limit,
-        Stop::After(timeout),
-    )
-}
-
-/// When `collect_output_until` stops a Git that is still running.
+/// When `collect_output` stops a Git that is still running.
 enum Stop<'a> {
     After(Duration),
     /// No time limit: only when the flag is set (a clone the user cancels).
     WhenSet(&'a AtomicBool),
 }
 
-fn collect_output_until(
-    child: &mut Child,
-    input: Option<&[u8]>,
-    allow_truncated_stdout: bool,
-    kill_on_truncated_stdout: bool,
-    stdout_limit: usize,
-    stop: Stop,
-) -> Result<(Output, bool), String> {
+/// Reads Git's output and waits for it to exit; the `bool` is whether stdout was truncated.
+fn collect_output(child: &mut Child, options: Collect) -> Result<(Output, bool), String> {
+    let Collect {
+        input,
+        allow_truncated_stdout,
+        kill_on_truncated_stdout,
+        stdout_limit,
+        stop,
+    } = options;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let stdout_overflow = Arc::new(AtomicBool::new(false));
@@ -391,14 +341,10 @@ fn collect_output_until(
     let (stdout_tx, stdout_rx) = mpsc::channel();
     let (stderr_tx, stderr_rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = stdout_tx.send(read_capped_signaling(
-            stdout,
-            stdout_limit,
-            stdout_reader_overflow,
-        ));
+        let _ = stdout_tx.send(read_capped(stdout, stdout_limit, stdout_reader_overflow));
     });
     thread::spawn(move || {
-        let _ = stderr_tx.send(read_capped(stderr, MAX_GIT_STDERR_BYTES));
+        let _ = stderr_tx.send(read_capped(stderr, MAX_GIT_STDERR_BYTES, None));
     });
     // Written on its own thread: a hook can run for a long time before Git reads stdin, and Git can exit without
     // reading it (rejecting hook). Its own exit status and stderr then explain the failure, so write errors are ignored.
@@ -501,7 +447,8 @@ fn collect_output_until(
     ))
 }
 
-fn git_output(path: &Path, args: &[&str], locale: Option<&str>) -> Result<Output, String> {
+/// `git -C path args`, with its output piped.
+fn git_in(path: &Path, args: &[&str]) -> Command {
     let mut command = git_command();
     command
         .arg("-C")
@@ -509,109 +456,54 @@ fn git_output(path: &Path, args: &[&str], locale: Option<&str>) -> Result<Output
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(locale) = locale {
-        command.env("LC_ALL", locale);
+    command
+}
+
+fn execute(mut command: Command, options: Collect) -> Result<(Output, bool), String> {
+    if options.input.is_some() {
+        command.stdin(Stdio::piped());
     }
-    let child = command.spawn().map_err(spawn_error)?;
-    collect_output(child)
-}
-
-fn git_child_with_paths(path: &Path, args: &[&str], paths: &[&OsStr]) -> Result<Child, String> {
-    let mut command = git_command();
-    command
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command.args(paths);
-    command.spawn().map_err(spawn_error)
-}
-
-fn git_output_with_paths(
-    path: &Path,
-    args: &[&str],
-    paths: &[&OsStr],
-    kill_on_truncated_stdout: bool,
-) -> Result<Output, String> {
-    let child = git_child_with_paths(path, args, paths)?;
-    if kill_on_truncated_stdout {
-        collect_output_killing_on_truncation(child)
-    } else {
-        collect_output(child)
-    }
-}
-
-fn git_output_with_paths_capped(
-    path: &Path,
-    args: &[&str],
-    paths: &[&OsStr],
-) -> Result<(Output, bool), String> {
-    let child = git_child_with_paths(path, args, paths)?;
-    collect_output_capped_and_killing_on_truncation(child)
-}
-
-fn git_output_with_input(path: &Path, args: &[&str], input: &[u8]) -> Result<Output, String> {
-    let mut command = git_command();
-    command
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(spawn_error)?;
-    collect_output_with_input(&mut child, Some(input))
+    collect_output(&mut child, options)
 }
 
-fn git(path: &Path, args: &[&str]) -> Result<Output, String> {
-    let output = git_output(path, args, None)?;
-
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+/// The output of a Git that succeeded; otherwise its error output is the error.
+fn execute_ok(command: Command, options: Collect) -> Result<Output, String> {
+    let (output, _) = execute(command, options)?;
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(stderr_text(&output))
     }
-    Ok(output)
+}
+
+fn git_output(path: &Path, args: &[&str]) -> Result<Output, String> {
+    Ok(execute(git_in(path, args), Collect::default())?.0)
 }
 
 fn git_text(path: &Path, args: &[&str]) -> Result<String, String> {
-    git(path, args).map(|output| {
-        String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned()
-    })
+    execute_ok(git_in(path, args), Collect::default()).map(|output| stdout_text(&output))
 }
 
-fn git_text_with_stdout_limit(
-    path: &Path,
-    args: &[&str],
-    stdout_limit: usize,
-) -> Result<String, String> {
-    let mut command = git_command();
-    command
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(spawn_error)?;
-    let (output, _) =
-        collect_output_inner(&mut child, None, false, false, stdout_limit, GIT_TIMEOUT)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
+fn stdout_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout)
         .trim_end_matches(['\r', '\n'])
-        .to_owned())
+        .to_owned()
 }
 
-fn git_text_with_input(path: &Path, args: &[&str], input: &[u8]) -> Result<String, String> {
-    let output = git_output_with_input(path, args, input)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+fn stderr_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).trim().to_owned()
+}
+
+/// Stdout of a Git that succeeded, `None` when it failed silently (`--quiet` on a missing ref), else its error.
+fn optional_text(output: Output) -> Result<Option<String>, String> {
+    if output.status.success() {
+        Ok(Some(stdout_text(&output)))
+    } else if output.stderr.is_empty() {
+        Ok(None)
+    } else {
+        Err(stderr_text(&output))
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end_matches(['\r', '\n'])
-        .to_owned())
 }
 
 fn parse_commits(output: &str) -> Vec<Commit> {
@@ -796,17 +688,18 @@ fn status_kind(code: u8) -> StatusKind {
 }
 
 fn repository_status(path: &Path) -> Result<RepositoryStatus, String> {
-    let mut command = git_command();
-    command
-        .arg("-C")
-        .arg(path)
-        .args(["status", "--porcelain=v2", "-z", "--untracked-files=all"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = command.spawn().map_err(spawn_error)?;
-    let (output, truncated) = collect_output_with_truncated_stdout(child)?;
+    let (output, truncated) = execute(
+        git_in(
+            path,
+            &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+        ),
+        Collect {
+            allow_truncated_stdout: true,
+            ..Collect::default()
+        },
+    )?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        return Err(stderr_text(&output));
     }
     let mut status = parse_status(&output.stdout, truncated)?;
     status.merging = merge_in_progress(path)?;
@@ -820,6 +713,14 @@ fn merge_in_progress(path: &Path) -> Result<bool, String> {
         return Ok(dot_git.join("MERGE_HEAD").exists());
     }
     Ok(git_path(path, "MERGE_HEAD")?.exists())
+}
+
+/// Refuses a path the page could not have taken from a status entry.
+fn check_git_path(path_bytes: &[u8]) -> Result<(), String> {
+    if path_bytes.is_empty() || path_bytes.len() > MAX_GIT_STDOUT_BYTES || path_bytes.contains(&0) {
+        return Err("Invalid Git path".to_owned());
+    }
+    Ok(())
 }
 
 fn git_path_os_string(path_bytes: &[u8]) -> Result<OsString, String> {
@@ -837,32 +738,26 @@ fn git_path_os_string(path_bytes: &[u8]) -> Result<OsString, String> {
     }
 }
 
-fn is_gitlink(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
-    let path_argument = git_path_os_string(path_bytes)?;
-    let args = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
-    let output = git_output_with_paths(path, &args, &[path_argument.as_os_str()], false)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    Ok(output.stdout.split(|byte| *byte == 0).any(|record| {
-        record
-            .iter()
-            .position(|byte| *byte == b'\t')
-            .is_some_and(|separator| {
-                record[..separator].starts_with(b"160000 ")
-                    && &record[separator + 1..] == path_bytes
-            })
-    }))
+/// `git -C path args <path_bytes>`, failing like `run_ok`.
+fn git_on_path(path: &Path, args: &[&str], path_bytes: &[u8]) -> Result<Output, String> {
+    let mut command = git_in(path, args);
+    command.arg(git_path_os_string(path_bytes)?);
+    execute_ok(command, Collect::default())
 }
 
-fn conflict_stages(path: &Path, path_bytes: &[u8]) -> Result<BTreeMap<u8, ConflictStage>, String> {
-    let path_argument = git_path_os_string(path_bytes)?;
-    let args = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
-    let index = git_output_with_paths(path, &args, &[path_argument.as_os_str()], false)?;
-    if !index.status.success() {
-        return Err(String::from_utf8_lossy(&index.stderr).trim().to_owned());
-    }
+fn is_gitlink(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
+    Ok(conflict_stages(path, path_bytes)?
+        .values()
+        .any(|stage| stage.mode == b"160000"))
+}
 
+/// The index entries of `path_bytes` by stage (only stage 0 when it is not in conflict).
+fn conflict_stages(path: &Path, path_bytes: &[u8]) -> Result<BTreeMap<u8, ConflictStage>, String> {
+    let index = git_on_path(
+        path,
+        &["--literal-pathspecs", "ls-files", "--stage", "-z", "--"],
+        path_bytes,
+    )?;
     let mut stages = BTreeMap::new();
     for record in index.stdout.split(|byte| *byte == 0) {
         let Some(separator) = record.iter().position(|byte| *byte == b'\t') else {
@@ -913,79 +808,37 @@ fn resolve_conflict_side(
     path_bytes: &[u8],
     side: ConflictSide,
 ) -> Result<RepositoryStatus, String> {
-    if path_bytes.is_empty() || path_bytes.len() > MAX_GIT_STDOUT_BYTES || path_bytes.contains(&0) {
-        return Err("Invalid Git path".to_owned());
-    }
+    check_git_path(path_bytes)?;
     let status = repository_status(path)?;
-    if !status
-        .unstaged
-        .iter()
-        .any(|entry| entry.kind == StatusKind::Conflicting && entry.path_bytes == path_bytes)
+    let stages = conflict_stages(path, path_bytes)?;
+    // A both-deleted (DD) conflict only has the base stage; resolving it removes the path.
+    if !has_conflict_stages(&stages)
+        || !status
+            .unstaged
+            .iter()
+            .any(|entry| entry.kind == StatusKind::Conflicting && entry.path_bytes == path_bytes)
     {
         return Err("The selected file is no longer in conflict".to_owned());
     }
-
-    let stages = conflict_stages(path, path_bytes)?;
     let stage = match side {
         ConflictSide::Current => 2,
         ConflictSide::Incoming => 3,
     };
-    let side_exists = stages.contains_key(&stage);
-    // A both-deleted (DD) conflict only has the base stage; resolving it removes the path.
-    if !has_conflict_stages(&stages) {
-        return Err("The selected file is no longer in conflict".to_owned());
-    }
-    let expected = stages.get(&stage).map(|entry| ConflictStage {
-        mode: entry.mode.clone(),
-        object_id: entry.object_id.clone(),
-    });
-
-    let path_argument = git_path_os_string(path_bytes)?;
-    // shortcut: Git CLI has no conditional index transaction; compare the full snapshot before mutation.
-    if conflict_stages(path, path_bytes)? != stages {
-        return Err("Conflict changed while resolving; review the file again".to_owned());
-    }
-    let status = repository_status(path)?;
-    if !status
-        .unstaged
-        .iter()
-        .any(|entry| entry.kind == StatusKind::Conflicting && entry.path_bytes == path_bytes)
-    {
-        return Err("The selected file is no longer in conflict".to_owned());
-    }
-    let args = if side_exists {
-        match side {
-            ConflictSide::Current => vec!["--literal-pathspecs", "checkout", "--ours", "--"],
-            ConflictSide::Incoming => vec!["--literal-pathspecs", "checkout", "--theirs", "--"],
-        }
-    } else {
-        vec!["--literal-pathspecs", "rm", "--force", "--"]
+    // shortcut: Git CLI has no conditional index transaction; the stages are checked again after each write.
+    let expected = stages.get(&stage).cloned();
+    let args = match (&expected, side) {
+        (Some(_), ConflictSide::Current) => ["--literal-pathspecs", "checkout", "--ours", "--"],
+        (Some(_), ConflictSide::Incoming) => ["--literal-pathspecs", "checkout", "--theirs", "--"],
+        (None, _) => ["--literal-pathspecs", "rm", "--force", "--"],
     };
-    let output = git_output_with_paths(path, &args, &[path_argument.as_os_str()], false)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    if side_exists {
-        let expected = expected
-            .as_ref()
-            .ok_or_else(|| "The selected conflict side is unavailable".to_owned())?;
-        let current_stages = conflict_stages(path, path_bytes)?;
-        if !current_stages.get(&stage).is_some_and(|entry| {
-            entry.mode == expected.mode && entry.object_id == expected.object_id
-        }) {
+    git_on_path(path, &args, path_bytes)?;
+    if let Some(expected) = expected {
+        if conflict_stages(path, path_bytes)?.get(&stage) != Some(&expected) {
             return Err("Conflict changed while resolving; review the file again".to_owned());
         }
-        let args = ["--literal-pathspecs", "add", "--"];
-        let output = git_output_with_paths(path, &args, &[path_argument.as_os_str()], false)?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
+        git_on_path(path, &["--literal-pathspecs", "add", "--"], path_bytes)?;
         let current_stages = conflict_stages(path, path_bytes)?;
-        if current_stages.len() != 1
-            || !current_stages.get(&0).is_some_and(|entry| {
-                entry.mode == expected.mode && entry.object_id == expected.object_id
-            })
-        {
+        if current_stages.len() != 1 || current_stages.get(&0) != Some(&expected) {
             return Err("File changed while resolving; review its staged content".to_owned());
         }
     } else if !conflict_stages(path, path_bytes)?.is_empty() {
@@ -1010,71 +863,58 @@ fn conflict_versions(
     if !has_conflict_stages(&stages) {
         return Err("The selected file is no longer in conflict".to_owned());
     }
-
-    let mut versions = Vec::with_capacity(2);
-    for stage in [stages.get(&2), stages.get(&3)] {
+    let empty = |kind| ConflictVersion {
+        kind,
+        content: None,
+    };
+    let version = |stage: Option<&ConflictStage>| {
         let Some(stage) = stage else {
-            versions.push(ConflictVersion {
-                kind: ConflictVersionKind::Deleted,
-                content: None,
-            });
-            continue;
+            return Ok(empty(ConflictVersionKind::Deleted));
         };
         let object_id = String::from_utf8(stage.object_id.clone())
             .map_err(|_| "Git returned an invalid conflict object ID".to_owned())?;
         if stage.mode == b"160000" {
-            versions.push(ConflictVersion {
+            return Ok(ConflictVersion {
                 kind: ConflictVersionKind::Submodule,
                 content: Some(object_id),
             });
-            continue;
         }
-        let (output, truncated) =
-            git_output_with_paths_capped(path, &["cat-file", "blob", &object_id], &[])?;
+        let (output, truncated) = execute(
+            git_in(path, &["cat-file", "blob", &object_id]),
+            Collect {
+                allow_truncated_stdout: true,
+                kill_on_truncated_stdout: true,
+                ..Collect::default()
+            },
+        )?;
         if truncated {
-            versions.push(ConflictVersion {
-                kind: ConflictVersionKind::TooLarge,
-                content: None,
-            });
-            continue;
+            return Ok(empty(ConflictVersionKind::TooLarge));
         }
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            return Err(stderr_text(&output));
         }
         if output.stdout.contains(&0) {
-            versions.push(ConflictVersion {
-                kind: ConflictVersionKind::Binary,
-                content: None,
-            });
-        } else {
-            versions.push(ConflictVersion {
-                kind: ConflictVersionKind::Text,
-                content: Some(String::from_utf8_lossy(&output.stdout).into_owned()),
-            });
+            return Ok(empty(ConflictVersionKind::Binary));
         }
-    }
-    let [current, incoming] = versions
-        .try_into()
-        .map_err(|_| "Git returned an invalid number of conflict sides".to_owned())?;
-    Ok((current, incoming))
+        Ok(ConflictVersion {
+            kind: ConflictVersionKind::Text,
+            content: Some(String::from_utf8_lossy(&output.stdout).into_owned()),
+        })
+    };
+    Ok((version(stages.get(&2))?, version(stages.get(&3))?))
 }
 
 fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileDiff, String> {
-    if path_bytes.is_empty() || path_bytes.len() > MAX_GIT_STDOUT_BYTES || path_bytes.contains(&0) {
-        return Err("Invalid Git path".to_owned());
-    }
+    check_git_path(path_bytes)?;
     let status = repository_status(path)?;
-    let entry = match group {
-        StatusGroup::Staged => status
-            .staged
-            .iter()
-            .find(|entry| entry.path_bytes == path_bytes),
-        StatusGroup::Unstaged => status
-            .unstaged
-            .iter()
-            .find(|entry| entry.path_bytes == path_bytes),
-    }
-    .ok_or_else(|| "The file is no longer in this change list".to_owned())?;
+    let entries = match group {
+        StatusGroup::Staged => &status.staged,
+        StatusGroup::Unstaged => &status.unstaged,
+    };
+    let entry = entries
+        .iter()
+        .find(|entry| entry.path_bytes == path_bytes)
+        .ok_or_else(|| "The file is no longer in this change list".to_owned())?;
     if entry.kind == StatusKind::Conflicting {
         let (current, incoming) = conflict_versions(path, path_bytes)?;
         return Ok(FileDiff {
@@ -1085,7 +925,6 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         });
     }
     let untracked = group == StatusGroup::Unstaged && entry.kind == StatusKind::Added;
-    let path_argument = git_path_os_string(path_bytes)?;
     let mut args = vec!["--literal-pathspecs", "diff"];
     if untracked {
         args.push("--no-index");
@@ -1100,58 +939,61 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         "--no-renames",
         "--submodule=short",
         "--unified=3",
+        "--",
     ]);
-    args.push("--");
-    #[cfg(windows)]
-    let null_device = OsStr::new("NUL");
-    #[cfg(not(windows))]
-    let null_device = OsStr::new("/dev/null");
-    let paths = if untracked {
-        vec![null_device, path_argument.as_os_str()]
-    } else {
-        vec![path_argument.as_os_str()]
-    };
-    let output = git_output_with_paths(path, &args, &paths, true)?;
+    let mut command = git_in(path, &args);
+    if untracked {
+        command.arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
+    }
+    command.arg(git_path_os_string(path_bytes)?);
+    let (output, _) = execute(
+        command,
+        Collect {
+            kill_on_truncated_stdout: true,
+            ..Collect::default()
+        },
+    )?;
     if !(output.status.success() || untracked && output.status.code() == Some(1)) {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        return Err(stderr_text(&output));
     }
     let is_binary = output.stdout.split(|byte| *byte == b'\n').any(|line| {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         line.starts_with(b"Binary files ") && line.ends_with(b" differ")
     });
-    if is_binary {
-        return Ok(FileDiff {
-            kind: FileDiffKind::Binary,
-            patch: None,
-            current: None,
-            incoming: None,
-        });
-    }
-    let Ok(patch) = String::from_utf8(output.stdout) else {
-        return Ok(FileDiff {
-            kind: FileDiffKind::Binary,
-            patch: None,
-            current: None,
-            incoming: None,
-        });
-    };
-    let kind = if patch.lines().any(|line| line.starts_with("Submodule ")) {
-        FileDiffKind::Submodule
-    } else {
-        FileDiffKind::Text
+    let patch = String::from_utf8(output.stdout).ok().filter(|_| !is_binary);
+    let kind = match &patch {
+        None => FileDiffKind::Binary,
+        Some(patch) if patch.lines().any(|line| line.starts_with("Submodule ")) => {
+            FileDiffKind::Submodule
+        }
+        Some(_) => FileDiffKind::Text,
     };
     Ok(FileDiff {
         kind,
-        patch: Some(patch),
+        patch,
         current: None,
         incoming: None,
     })
 }
 
+/// Runs `args` with `path_bytes` as a NUL-terminated pathspec on stdin, then returns the new status.
+fn change_index(path: &Path, args: &[&str], path_bytes: &[u8]) -> Result<RepositoryStatus, String> {
+    let mut pathspec = path_bytes.to_vec();
+    pathspec.push(0);
+    let mut args = args.to_vec();
+    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    execute_ok(
+        git_in(path, &args),
+        Collect {
+            input: Some(&pathspec),
+            ..Collect::default()
+        },
+    )?;
+    repository_status(path)
+}
+
 fn stage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatus, String> {
-    if path_bytes.is_empty() || path_bytes.len() > MAX_GIT_STDOUT_BYTES || path_bytes.contains(&0) {
-        return Err("Invalid Git path".to_owned());
-    }
+    check_git_path(path_bytes)?;
     let status = repository_status(path)?;
     let Some(entry) = status
         .unstaged
@@ -1160,8 +1002,7 @@ fn stage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatus,
     else {
         return Err("The file is no longer unstaged".to_owned());
     };
-    let relative_path = git_path_os_string(path_bytes)?;
-    let filesystem_path: PathBuf = path.join(relative_path);
+    let filesystem_path: PathBuf = path.join(git_path_os_string(path_bytes)?);
     // shortcut: Git CLI cannot atomically stage from a checked worktree path; use index plumbing if concurrent writers must be supported.
     match filesystem_path.symlink_metadata() {
         Ok(metadata) if metadata.file_type().is_dir() => {
@@ -1173,24 +1014,16 @@ fn stage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatus,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("Could not inspect selected file: {error}")),
     }
-    let mut pathspec = path_bytes.to_vec();
-    pathspec.push(0);
-    let mut args = vec!["--literal-pathspecs", "add"];
-    if entry.kind == StatusKind::Removed {
-        args.push("--update");
-    }
-    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
-    let output = git_output_with_input(path, &args, &pathspec)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    repository_status(path)
+    let args: &[&str] = if entry.kind == StatusKind::Removed {
+        &["--literal-pathspecs", "add", "--update"]
+    } else {
+        &["--literal-pathspecs", "add"]
+    };
+    change_index(path, args, path_bytes)
 }
 
 fn unstage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatus, String> {
-    if path_bytes.is_empty() || path_bytes.len() > MAX_GIT_STDOUT_BYTES || path_bytes.contains(&0) {
-        return Err("Invalid Git path".to_owned());
-    }
+    check_git_path(path_bytes)?;
     let status = repository_status(path)?;
     let Some(entry) = status
         .staged
@@ -1199,21 +1032,12 @@ fn unstage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatu
     else {
         return Err("The file is no longer staged".to_owned());
     };
-
-    let mut pathspec = path_bytes.to_vec();
-    pathspec.push(0);
-    let mut args = vec!["--literal-pathspecs"];
-    if entry.kind == StatusKind::Added {
-        args.extend(["rm", "--cached", "-f"]);
+    let args: &[&str] = if entry.kind == StatusKind::Added {
+        &["--literal-pathspecs", "rm", "--cached", "-f"]
     } else {
-        args.push("reset");
-    }
-    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
-    let output = git_output_with_input(path, &args, &pathspec)?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    repository_status(path)
+        &["--literal-pathspecs", "reset"]
+    };
+    change_index(path, args, path_bytes)
 }
 
 fn graph_reservations_for(state: &mut GraphState, hash: &str) -> Vec<usize> {
@@ -1282,40 +1106,34 @@ fn layout_commits(commits: &mut [Commit], state: &mut GraphState) {
 }
 
 fn current_branch(path: &Path) -> Result<String, String> {
-    let output = git_output(path, &["symbolic-ref", "--quiet", "--short", "HEAD"], None)?;
-
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned());
-    }
-    if output.stderr.is_empty() {
-        return Ok("Detached HEAD".to_owned());
-    }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    Ok(optional_text(git_output(
+        path,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )?)?
+    .unwrap_or_else(|| "Detached HEAD".to_owned()))
 }
 
 fn repository_root(path: &Path) -> Result<String, String> {
     if !path.is_dir() {
         return Err("Selected path is not a directory".to_owned());
     }
-    let output = git_output(path, &["rev-parse", "--show-toplevel"], Some("C"))?;
+    let mut command = git_in(path, &["rev-parse", "--show-toplevel"]);
+    command.env("LC_ALL", "C");
+    let (output, _) = execute(command, Collect::default())?;
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned());
+        return Ok(stdout_text(&output));
     }
-    let error = String::from_utf8_lossy(&output.stderr);
+    let error = stderr_text(&output);
     if error.contains("not a git repository") {
         return Err(
             "Failed to open repository, could not find a repository in the specified path"
                 .to_owned(),
         );
     }
-    Err(error.trim().to_owned())
+    Err(error)
 }
 
-/// Transports a clone may use. `validate_clone_source` checks them before Git runs and `run_clone` enforces them
+// Transports a clone may use. `validate_clone_source` checks them before Git runs and `run_clone` enforces them
 /// inside Git (`GIT_ALLOW_PROTOCOL`), which also covers redirects and remote helpers (`ext::` runs commands).
 const CLONE_PROTOCOLS: [&str; 4] = ["https", "http", "ssh", "file"];
 
@@ -1494,11 +1312,7 @@ fn has_head_commit(destination: &Path) -> bool {
         .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    command
-        .spawn()
-        .ok()
-        .and_then(|child| collect_output(child).ok())
-        .is_some_and(|output| output.status.success())
+    execute_ok(command, Collect::default()).is_ok()
 }
 
 fn run_clone(
@@ -1525,15 +1339,14 @@ fn run_clone(
     // Its own process group, so kill_process_tree also stops its transport and index-pack.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(spawn_error)?;
     // Clone output is not used: too much of it (a chatty global hook) must not fail a finished clone.
-    let (output, _) = collect_output_until(
-        &mut child,
-        None,
-        true,
-        false,
-        MAX_GIT_STDOUT_BYTES,
-        Stop::WhenSet(cancel),
+    let (output, _) = execute(
+        command,
+        Collect {
+            allow_truncated_stdout: true,
+            stop: Stop::WhenSet(cancel),
+            ..Collect::default()
+        },
     )?;
     if output.status.success() {
         return Ok(());
@@ -1574,9 +1387,21 @@ fn git_path(path: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(output))
 }
 
+/// Where the commit message draft lives: MERGE_MSG while a merge waits for its commit.
+fn commit_message_path(path: &Path) -> Result<PathBuf, String> {
+    git_path(
+        path,
+        if merge_in_progress(path)? {
+            "MERGE_MSG"
+        } else {
+            "COMMIT_EDITMSG"
+        },
+    )
+}
+
 fn config_value(path: &Path, scope: &str, key: &str) -> Option<String> {
     // --includes: a scope flag turns include.path off by default, but identities are often kept in included files.
-    let output = git_output(path, &["config", scope, "--includes", "--get", key], None).ok()?;
+    let output = git_output(path, &["config", scope, "--includes", "--get", key]).ok()?;
     output.status.success().then(|| {
         String::from_utf8_lossy(&output.stdout)
             .trim_end()
@@ -1593,13 +1418,8 @@ fn read_identity(path: &Path, scope: &str) -> CommitIdentity {
 
 fn commit_message_metadata(path: &Path) -> Result<CommitMetadata, String> {
     let merging = merge_in_progress(path)?;
-    let message_path = if merging {
-        git_path(path, "MERGE_MSG")?
-    } else {
-        git_path(path, "COMMIT_EDITMSG")?
-    };
     // Lossy: a message written by another tool in a legacy encoding must not block opening the repository.
-    let draft = match fs::read(message_path) {
+    let draft = match fs::read(commit_message_path(path)?) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(format!("Could not read commit message: {error}")),
@@ -1636,11 +1456,7 @@ fn commit_message_metadata(path: &Path) -> Result<CommitMetadata, String> {
 }
 
 fn write_commit_message(path: &Path, message: &str) -> Result<(), String> {
-    let message_path = if merge_in_progress(path)? {
-        git_path(path, "MERGE_MSG")?
-    } else {
-        git_path(path, "COMMIT_EDITMSG")?
-    };
+    let message_path = commit_message_path(path)?;
     if message.is_empty() {
         match fs::remove_file(message_path) {
             Ok(()) => Ok(()),
@@ -1651,98 +1467,6 @@ fn write_commit_message(path: &Path, message: &str) -> Result<(), String> {
         fs::write(message_path, message)
             .map_err(|error| format!("Could not save commit message: {error}"))
     }
-}
-
-fn commit_sign_off(
-    path: &Path,
-    message: &str,
-    identity: &CommitIdentity,
-) -> Result<String, String> {
-    let config_path = git_path(path, "gitnuro")?;
-    if !config_path.exists() {
-        return Ok(message.to_owned());
-    }
-    let config_argument = config_path.to_string_lossy();
-    let enabled = git_output(
-        path,
-        &[
-            "config",
-            "--file",
-            &config_argument,
-            "--bool",
-            "--get",
-            "signoff.enabled",
-        ],
-        None,
-    )?;
-    if !enabled.status.success() {
-        let error = String::from_utf8_lossy(&enabled.stderr).trim().to_owned();
-        return if error.is_empty() {
-            Ok(message.to_owned())
-        } else {
-            Err(error)
-        };
-    }
-    if !String::from_utf8_lossy(&enabled.stdout)
-        .trim()
-        .eq_ignore_ascii_case("true")
-    {
-        return Ok(message.to_owned());
-    }
-    let format = git_output(
-        path,
-        &[
-            "config",
-            "--file",
-            &config_argument,
-            "--get",
-            "signoff.format",
-        ],
-        None,
-    )?;
-    let format = if format.status.success() {
-        String::from_utf8_lossy(&format.stdout)
-            .trim_end()
-            .to_owned()
-    } else {
-        let error = String::from_utf8_lossy(&format.stderr).trim().to_owned();
-        if !error.is_empty() {
-            return Err(error);
-        }
-        "Signed-off-by: %user <%email>".to_owned()
-    };
-    let signature = format
-        .replace("%user", identity.name.as_deref().unwrap_or_default())
-        .replace("%email", identity.email.as_deref().unwrap_or_default());
-    // An amend starts from the previous message, which already carries the sign-off.
-    if message.lines().any(|line| line.trim() == signature.trim()) {
-        return Ok(message.to_owned());
-    }
-    Ok(format!("{message}\n\n{signature}"))
-}
-
-fn set_global_identity(path: &Path, identity: &CommitIdentity) -> Result<(), String> {
-    for (key, value) in [
-        ("user.name", identity.name.as_deref().unwrap_or_default()),
-        ("user.email", identity.email.as_deref().unwrap_or_default()),
-    ] {
-        let args = [
-            "config".to_owned(),
-            "--global".to_owned(),
-            "--replace-all".to_owned(),
-            key.to_owned(),
-            value.to_owned(),
-        ];
-        let output = git_output(
-            path,
-            &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            None,
-        )?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-    }
-    Ok(())
 }
 
 fn commit_changes(
@@ -1764,85 +1488,53 @@ fn commit_changes(
         return Err("There is no commit to amend".to_owned());
     }
 
-    let metadata = commit_message_metadata(path)?;
+    let CommitMetadata {
+        local_identity: local,
+        global_identity: global,
+        ..
+    } = commit_message_metadata(path)?;
     let override_identity = identity.is_some();
-    let resolved_identity = identity.unwrap_or_else(|| CommitIdentity {
-        name: metadata
-            .local_identity
-            .name
-            .clone()
-            .or(metadata.global_identity.name.clone()),
-        email: metadata
-            .local_identity
-            .email
-            .clone()
-            .or(metadata.global_identity.email.clone()),
+    let identity = identity.unwrap_or(CommitIdentity {
+        name: local.name.or(global.name),
+        email: local.email.or(global.email),
     });
-    if resolved_identity
-        .name
-        .as_deref()
-        .unwrap_or_default()
-        .is_empty()
-        || resolved_identity
-            .email
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty()
-    {
+    let non_empty = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
+    let (Some(name), Some(email)) = (non_empty(&identity.name), non_empty(&identity.email)) else {
         return Err("Git author name and email are required".to_owned());
-    }
+    };
     if persist_identity {
-        set_global_identity(path, &resolved_identity)?;
+        for (key, value) in [("user.name", &name), ("user.email", &email)] {
+            execute_ok(
+                git_in(path, &["config", "--global", "--replace-all", key, value]),
+                Collect::default(),
+            )?;
+        }
     }
 
-    let message = commit_sign_off(path, message, &resolved_identity)?;
-    let merging = status.merging;
-    let mut command = git_command();
-    command
-        .arg("-C")
-        .arg(path)
-        .arg("-c")
-        .arg(format!(
-            "user.name={}",
-            resolved_identity.name.as_deref().unwrap()
-        ))
-        .arg("-c")
-        .arg(format!(
-            "user.email={}",
-            resolved_identity.email.as_deref().unwrap()
-        ))
-        .arg("commit");
+    let user_name = format!("user.name={name}");
+    let user_email = format!("user.email={email}");
+    let author = format!("--author={name} <{email}>");
+    let mut args = vec!["-c", &user_name, "-c", &user_email, "commit"];
     if amend {
-        command.args(["--amend", "--allow-empty"]);
+        args.extend(["--amend", "--allow-empty"]);
         if override_identity {
-            command.arg(format!(
-                "--author={} <{}>",
-                resolved_identity.name.as_deref().unwrap(),
-                resolved_identity.email.as_deref().unwrap()
-            ));
+            args.push(&author);
         }
-    } else if merging {
-        command.arg("--allow-empty");
+    } else if status.merging {
+        args.push("--allow-empty");
     }
-    command
-        .args(["--file", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not commit: {}", spawn_error(error)))?;
-    let (output, _) = collect_output_inner(
-        &mut child,
-        Some(message.as_bytes()),
-        false,
-        false,
-        MAX_GIT_STDOUT_BYTES,
-        GIT_COMMIT_TIMEOUT,
+    args.extend(["--file", "-"]);
+    let (output, _) = execute(
+        git_in(path, &args),
+        Collect {
+            input: Some(message.as_bytes()),
+            stop: Stop::After(GIT_COMMIT_TIMEOUT),
+            ..Collect::default()
+        },
     )?;
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let error = stderr_text(&output);
         return Err(if stdout.is_empty() && error.is_empty() {
             format!("Git commit failed with {}", output.status)
         } else {
@@ -1859,36 +1551,29 @@ fn commit_changes(
 }
 
 fn history_head(path: &Path) -> Result<Option<String>, String> {
-    let output = git_output(
+    optional_text(git_output(
         path,
         &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        None,
-    )?;
-    if output.status.success() {
-        return Ok(Some(
-            String::from_utf8_lossy(&output.stdout)
-                .trim_end_matches(['\r', '\n'])
-                .to_owned(),
-        ));
-    }
-    if output.stderr.is_empty() {
-        return Ok(None);
-    }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    )?)
 }
 
 fn history_refs(path: &Path, head: Option<&str>) -> Result<HistoryRefs, String> {
-    let refs = git_text_with_stdout_limit(
-        path,
-        &[
-            "for-each-ref",
-            "--format=%(*objectname)%00%(*objecttype)%00%(objectname)%00%(objecttype)%00%(refname)",
-            "refs/heads",
-            "refs/remotes",
-            "refs/tags",
-        ],
-        MAX_HISTORY_REFS_BYTES,
-    )?;
+    let refs = stdout_text(&execute_ok(
+        git_in(
+            path,
+            &[
+                "for-each-ref",
+                "--format=%(*objectname)%00%(*objecttype)%00%(objectname)%00%(objecttype)%00%(refname)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ],
+        ),
+        Collect {
+            stdout_limit: MAX_HISTORY_REFS_BYTES,
+            ..Collect::default()
+        },
+    )?);
     let mut tips = BTreeSet::new();
     let mut references = Vec::new();
     if let Some(head) = head {
@@ -1976,8 +1661,14 @@ fn commit_page(
         limit_arg.as_str(),
         "--format=%H%x00%P%x00%<(256,trunc)%s%x00%<(256,trunc)%an%x00%aI%x00",
     ];
-    let output = git_text_with_input(path, &args, &revisions)?;
-    let mut commits = parse_commits(&output);
+    let output = execute_ok(
+        git_in(path, &args),
+        Collect {
+            input: Some(&revisions),
+            ..Collect::default()
+        },
+    )?;
+    let mut commits = parse_commits(&stdout_text(&output));
     for commit in &mut commits {
         commit.references = history_refs
             .references
@@ -2125,20 +1816,39 @@ fn cancel_clone(state: tauri::State<'_, AppState>) {
     state.0.clone_cancelled.store(true, Ordering::Relaxed);
 }
 
+/// Runs `action` on the open repository's root (see `AppState::open_root`) off the async runtime. `mutates` serializes
+/// it with the other index and COMMIT_EDITMSG writers.
+async fn in_open_repository<T: Send + 'static>(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    mutates: bool,
+    failure: &'static str,
+    action: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _mutation = mutates.then(|| state.lock_mutations());
+        let root = state.open_root(&path)?;
+        action(Path::new(&root))
+    })
+    .await
+    .map_err(|error| format!("{failure}: {error}"))?
+}
+
 #[tauri::command]
 async fn persist_commit_message(
     state: tauri::State<'_, AppState>,
     path: String,
     message: String,
 ) -> Result<(), String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _mutation = state.lock_mutations();
-        let root = state.open_root(&path)?;
-        write_commit_message(Path::new(&root), &message)
-    })
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not save commit message",
+        move |root| write_commit_message(root, &message),
+    )
     .await
-    .map_err(|error| format!("Could not save commit message: {error}"))?
 }
 
 #[tauri::command]
@@ -2150,20 +1860,10 @@ async fn commit_repository(
     identity: Option<CommitIdentity>,
     persist_identity: bool,
 ) -> Result<RepositorySummary, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _mutation = state.lock_mutations();
-        let root = state.open_root(&path)?;
-        commit_changes(
-            Path::new(&root),
-            &message,
-            amend,
-            identity,
-            persist_identity,
-        )
+    in_open_repository(state, path, true, "Could not create commit", move |root| {
+        commit_changes(root, &message, amend, identity, persist_identity)
     })
     .await
-    .map_err(|error| format!("Could not create commit: {error}"))?
 }
 
 #[tauri::command]
@@ -2171,13 +1871,14 @@ async fn refresh_repository_status(
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<RepositoryStatus, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = state.open_root(&path)?;
-        repository_status(Path::new(&root))
-    })
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not refresh repository status",
+        repository_status,
+    )
     .await
-    .map_err(|error| format!("Could not refresh repository status: {error}"))?
 }
 
 #[tauri::command]
@@ -2187,13 +1888,14 @@ async fn get_file_diff(
     path_bytes: Vec<u8>,
     group: StatusGroup,
 ) -> Result<FileDiff, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = state.open_root(&path)?;
-        file_diff(Path::new(&root), &path_bytes, group)
-    })
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not load file diff",
+        move |root| file_diff(root, &path_bytes, group),
+    )
     .await
-    .map_err(|error| format!("Could not load file diff: {error}"))?
 }
 
 #[tauri::command]
@@ -2203,14 +1905,14 @@ async fn resolve_conflict_file(
     path_bytes: Vec<u8>,
     side: ConflictSide,
 ) -> Result<RepositoryStatus, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _mutation = state.lock_mutations();
-        let root = state.open_root(&path)?;
-        resolve_conflict_side(Path::new(&root), &path_bytes, side)
-    })
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not resolve conflict",
+        move |root| resolve_conflict_side(root, &path_bytes, side),
+    )
     .await
-    .map_err(|error| format!("Could not resolve conflict: {error}"))?
 }
 
 #[tauri::command]
@@ -2219,14 +1921,10 @@ async fn stage_status_entry(
     path: String,
     path_bytes: Vec<u8>,
 ) -> Result<RepositoryStatus, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _mutation = state.lock_mutations();
-        let root = state.open_root(&path)?;
-        stage_status_path(Path::new(&root), &path_bytes)
+    in_open_repository(state, path, true, "Could not stage file", move |root| {
+        stage_status_path(root, &path_bytes)
     })
     .await
-    .map_err(|error| format!("Could not stage file: {error}"))?
 }
 
 #[tauri::command]
@@ -2235,14 +1933,10 @@ async fn unstage_status_entry(
     path: String,
     path_bytes: Vec<u8>,
 ) -> Result<RepositoryStatus, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _mutation = state.lock_mutations();
-        let root = state.open_root(&path)?;
-        unstage_status_path(Path::new(&root), &path_bytes)
+    in_open_repository(state, path, true, "Could not unstage file", move |root| {
+        unstage_status_path(root, &path_bytes)
     })
     .await
-    .map_err(|error| format!("Could not unstage file: {error}"))?
 }
 
 #[tauri::command]
@@ -2254,16 +1948,16 @@ async fn load_more_commits(
     graph_state: GraphState,
 ) -> Result<CommitPage, String> {
     validate_graph_state(&graph_state)?;
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let root = state.open_root(&path)?;
-        commit_page(Path::new(&root), &history_refs, skip, graph_state)
-    })
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not read repository",
+        move |root| commit_page(root, &history_refs, skip, graph_state),
+    )
     .await
-    .map_err(|error| format!("Could not read repository: {error}"))?
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2288,18 +1982,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMIT_PAGE_SIZE, Commit, CommitIdentity, ConflictSide, ConflictVersionKind, FileDiffKind,
-        GraphState, MAX_GIT_STDERR_BYTES, MAX_GIT_STDOUT_BYTES, StatusGroup, StatusKind,
-        collect_output, commit_changes, commit_message_metadata, commit_page, current_branch,
-        file_diff, history_head, history_refs, is_commit_id, is_gitlink, page_commits,
-        parse_commits, parse_status, read_capped, repository_root, repository_status,
+        COMMIT_PAGE_SIZE, Collect, Commit, CommitIdentity, ConflictSide, ConflictVersionKind,
+        FileDiffKind, GraphState, MAX_GIT_STDERR_BYTES, MAX_GIT_STDOUT_BYTES, StatusGroup,
+        StatusKind, collect_output, commit_changes, commit_message_metadata, commit_page,
+        current_branch, file_diff, history_head, history_refs, is_commit_id, is_gitlink,
+        page_commits, parse_commits, parse_status, read_capped, repository_root, repository_status,
         resolve_conflict_side, stage_status_path, unstage_status_path, validate_graph_state,
         write_commit_message,
     };
 
     #[test]
     fn caps_reader_output_and_reports_truncation() {
-        let (bytes, truncated) = read_capped(&b"abcdef"[..], 4).unwrap();
+        let (bytes, truncated) = read_capped(&b"abcdef"[..], 4, None).unwrap();
 
         assert_eq!(bytes, b"abcd");
         assert!(truncated);
@@ -2413,16 +2107,7 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
             "draft message"
         );
 
-        fs::write(
-            path.join(".git/gitnuro"),
-            "[signoff]\n  enabled = true\n  format = Reviewed-by: %user <%email>\n",
-        )
-        .unwrap();
         commit_changes(&path, "feature", false, None, false).unwrap();
-        let message = String::from_utf8(run_git(&["log", "-1", "--format=%B"]).stdout).unwrap();
-        assert!(
-            message.contains("feature\n\nReviewed-by: GitMiro Test <gitmiro-test@example.invalid>")
-        );
         assert_eq!(commit_message_metadata(&path).unwrap().draft, "");
         assert_eq!(repository_status(&path).unwrap().staged.len(), 0);
         assert_eq!(repository_status(&path).unwrap().unstaged.len(), 1);
@@ -2865,7 +2550,7 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
     fn drains_both_child_pipes_before_waiting_for_exit() {
         use std::process::{Command, Stdio};
 
-        let child = Command::new("powershell")
+        let mut child = Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -2876,7 +2561,7 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let output = collect_output(child).unwrap();
+        let (output, _) = collect_output(&mut child, Collect::default()).unwrap();
 
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 131072);
@@ -3178,10 +2863,9 @@ mod regression_tests {
     //! GM-67 regression tests. Each one reproduces a defect on a throwaway repository.
     use super::test_dirs::TempDir;
     use super::{
-        AppState, ConflictSide, GIT_TIMEOUT, MAX_GIT_STDOUT_BYTES, StatusGroup, StatusKind,
-        collect_output_inner, commit_changes, commit_message_metadata, commit_page, file_diff,
-        git_command, history_refs, repository_root, repository_status, resolve_conflict_side,
-        write_commit_message,
+        AppState, Collect, ConflictSide, StatusGroup, StatusKind, Stop, collect_output,
+        commit_changes, commit_message_metadata, commit_page, file_diff, git_command, history_refs,
+        repository_root, repository_status, resolve_conflict_side, write_commit_message,
     };
     use std::{
         fs,
@@ -3324,27 +3008,6 @@ mod regression_tests {
     }
 
     #[test]
-    fn amending_does_not_duplicate_the_sign_off() {
-        let repo = TempRepo::new();
-        repo.commit_file("file.txt", "base\n", "base");
-        fs::write(
-            repo.path.join(".git/gitnuro"),
-            "[signoff]\n\tenabled = true\n",
-        )
-        .unwrap();
-        repo.write("file.txt", "staged\n");
-        repo.git(&["add", "file.txt"]);
-        commit_changes(&repo.path, "feature", false, None, false).unwrap();
-        let previous = repo.text(&["log", "-1", "--format=%B"]);
-        assert_eq!(previous.matches("Signed-off-by").count(), 1);
-
-        commit_changes(&repo.path, &previous, true, None, false).unwrap();
-
-        let amended = repo.text(&["log", "-1", "--format=%B"]);
-        assert_eq!(amended.matches("Signed-off-by").count(), 1, "{amended}");
-    }
-
-    #[test]
     fn a_non_utf8_commit_draft_does_not_block_opening() {
         let repo = TempRepo::new();
         repo.commit_file("file.txt", "base\n", "base");
@@ -3423,16 +3086,14 @@ mod regression_tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let output = collect_output_inner(
+        let (output, _) = collect_output(
             &mut child,
-            Some(updates.as_bytes()),
-            false,
-            false,
-            MAX_GIT_STDOUT_BYTES,
-            GIT_TIMEOUT,
+            Collect {
+                input: Some(updates.as_bytes()),
+                ..Collect::default()
+            },
         )
-        .unwrap()
-        .0;
+        .unwrap();
         assert!(output.status.success());
 
         let refs = history_refs(&repo.path, Some(&head)).unwrap();
@@ -3456,13 +3117,12 @@ mod regression_tests {
             .spawn()
             .unwrap();
 
-        let error = collect_output_inner(
+        let error = collect_output(
             &mut child,
-            None,
-            false,
-            false,
-            MAX_GIT_STDOUT_BYTES,
-            Duration::from_millis(300),
+            Collect {
+                stop: Stop::After(Duration::from_millis(300)),
+                ..Collect::default()
+            },
         )
         .unwrap_err();
 
@@ -3546,13 +3206,12 @@ exit 1
             .spawn()
             .unwrap();
 
-        collect_output_inner(
+        collect_output(
             &mut child,
-            None,
-            false,
-            false,
-            MAX_GIT_STDOUT_BYTES,
-            Duration::from_millis(1500),
+            Collect {
+                stop: Stop::After(Duration::from_millis(1500)),
+                ..Collect::default()
+            },
         )
         .unwrap_err();
 
