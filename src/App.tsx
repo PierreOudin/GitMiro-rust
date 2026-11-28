@@ -7,7 +7,7 @@ import { cloneDestination, cloneFolderName } from "./clone";
 import { reachableCommitIds } from "./history-filter";
 import { isNearEnd } from "./scroll";
 
-type GraphState = { reserved_lanes: Record<string, string> };
+type GraphState = Record<string, string>;
 
 type RepositorySummary = {
   path: string;
@@ -267,9 +267,10 @@ function App() {
     return () => document.removeEventListener("keydown", handleKey);
   }, []);
 
-  function closeIdentityPrompt() {
-    setIdentityPrompt(null);
-    const opener = identityOpenerRef.current;
+  // Closes a dialog and gives the focus back to the control that opened it.
+  function closeDialog(close: (prompt: null) => void, openerRef: { current: HTMLElement | null }) {
+    close(null);
+    const opener = openerRef.current;
     focusTargetRef.current = () => opener;
   }
 
@@ -285,12 +286,6 @@ function App() {
     cloneOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setCloneError(null);
     setClonePrompt({ source: "", parent: "", folder: "" });
-  }
-
-  function closeClonePrompt() {
-    setClonePrompt(null);
-    const opener = cloneOpenerRef.current;
-    focusTargetRef.current = () => opener;
   }
 
   async function chooseCloneParent() {
@@ -990,7 +985,7 @@ function App() {
             </label>
             {identityError && <p className="error-message" role="alert">{identityError}</p>}
             <footer>
-              <button className="button button-secondary" type="button" data-cancel disabled={committing} onClick={closeIdentityPrompt}>Cancel</button>
+              <button className="button button-secondary" type="button" data-cancel disabled={committing} onClick={() => closeDialog(setIdentityPrompt, identityOpenerRef)}>Cancel</button>
               <button className="button button-primary" type="submit" disabled={committing}>Continue</button>
             </footer>
           </form>
@@ -1059,7 +1054,7 @@ function App() {
                 className="button button-secondary"
                 type="button"
                 data-cancel={cloning ? undefined : ""}
-                onClick={() => (cloningRef.current ? void invoke("cancel_clone") : closeClonePrompt())}
+                onClick={() => (cloningRef.current ? void invoke("cancel_clone") : closeDialog(setClonePrompt, cloneOpenerRef))}
               >
                 Cancel
               </button>

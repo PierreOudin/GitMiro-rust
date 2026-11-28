@@ -56,15 +56,6 @@ fn git_command() -> Command {
     command
 }
 
-/// The error for a `git_command()` that could not be spawned.
-fn spawn_error(error: io::Error) -> String {
-    if error.kind() == io::ErrorKind::NotFound {
-        "Git was not found: install Git and make sure it is on the PATH".to_owned()
-    } else {
-        format!("Could not start Git: {error}")
-    }
-}
-
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ReferenceKind {
@@ -101,10 +92,8 @@ struct Commit {
     references: Vec<GitReference>,
 }
 
-#[derive(Clone, Default, serde::Deserialize, Serialize)]
-struct GraphState {
-    reserved_lanes: BTreeMap<usize, String>,
-}
+/// The lanes still reserved for a parent commit, carried from one history page to the next.
+type GraphState = BTreeMap<usize, String>;
 
 #[derive(Serialize)]
 struct RepositorySummary {
@@ -115,9 +104,8 @@ struct RepositorySummary {
     history_refs: HistoryRefs,
     status: RepositoryStatus,
     commit: CommitMetadata,
-    commits: Vec<Commit>,
-    has_more_commits: bool,
-    graph_state: GraphState,
+    #[serde(flatten)]
+    page: CommitPage,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -406,21 +394,14 @@ fn collect_output(child: &mut Child, options: Collect) -> Result<(Output, bool),
     // lives. Do not wait for it past a short grace: the exit status is what matters then.
     let drain_deadline = Instant::now() + PIPE_DRAIN_GRACE;
     let mut pipes_held_open = false;
-    let (stdout, stdout_truncated) = match drained(&stdout_rx, drain_deadline, "Git output")? {
-        Some(result) => result,
-        None => {
+    let mut drain = |receiver, what| -> Result<(Vec<u8>, bool), String> {
+        Ok(drained(receiver, drain_deadline, what)?.unwrap_or_else(|| {
             pipes_held_open = true;
             (Vec::new(), false)
-        }
+        }))
     };
-    let (mut stderr, stderr_truncated) =
-        match drained(&stderr_rx, drain_deadline, "Git error output")? {
-            Some(result) => result,
-            None => {
-                pipes_held_open = true;
-                (Vec::new(), false)
-            }
-        };
+    let (stdout, stdout_truncated) = drain(&stdout_rx, "Git output")?;
+    let (mut stderr, stderr_truncated) = drain(&stderr_rx, "Git error output")?;
     if pipes_held_open {
         stderr.extend_from_slice(
             b"
@@ -463,7 +444,13 @@ fn execute(mut command: Command, options: Collect) -> Result<(Output, bool), Str
     if options.input.is_some() {
         command.stdin(Stdio::piped());
     }
-    let mut child = command.spawn().map_err(spawn_error)?;
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            "Git was not found: install Git and make sure it is on the PATH".to_owned()
+        } else {
+            format!("Could not start Git: {error}")
+        }
+    })?;
     collect_output(&mut child, options)
 }
 
@@ -602,12 +589,9 @@ fn parse_status(output: &[u8], truncated: bool) -> Result<RepositoryStatus, Stri
             original_path,
         )?;
     }
-    status
-        .staged
-        .sort_by(|left, right| left.path_bytes.cmp(&right.path_bytes));
-    status
-        .unstaged
-        .sort_by(|left, right| left.path_bytes.cmp(&right.path_bytes));
+    for entries in [&mut status.staged, &mut status.unstaged] {
+        entries.sort_by(|left, right| left.path_bytes.cmp(&right.path_bytes));
+    }
     Ok(status)
 }
 
@@ -1042,26 +1026,22 @@ fn unstage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatu
 
 fn graph_reservations_for(state: &mut GraphState, hash: &str) -> Vec<usize> {
     let lanes = state
-        .reserved_lanes
         .iter()
         .filter_map(|(lane, reserved)| (reserved == hash).then_some(*lane))
         .collect::<Vec<_>>();
     for lane in &lanes {
-        state.reserved_lanes.remove(lane);
+        state.remove(lane);
     }
     lanes
 }
 
 fn next_available_lane(state: &GraphState, min: usize) -> usize {
-    (min..)
-        .find(|lane| !state.reserved_lanes.contains_key(lane))
-        .unwrap()
+    (min..).find(|lane| !state.contains_key(lane)).unwrap()
 }
 
 fn validate_graph_state(state: &GraphState) -> Result<(), String> {
-    if state.reserved_lanes.len() > MAX_GRAPH_LANES
+    if state.len() > MAX_GRAPH_LANES
         || state
-            .reserved_lanes
             .iter()
             .any(|(lane, hash)| *lane >= MAX_GRAPH_LANES || !is_commit_id(hash))
     {
@@ -1078,19 +1058,18 @@ fn layout_commits(commits: &mut [Commit], state: &mut GraphState) {
             .first()
             .copied()
             .unwrap_or_else(|| next_available_lane(state, 0));
-        let passing_lanes = state.reserved_lanes.keys().copied().collect::<Vec<_>>();
+        let passing_lanes = state.keys().copied().collect::<Vec<_>>();
         let mut merging_lanes = Vec::new();
 
         if let Some(first_parent) = commit.parents.first() {
-            state.reserved_lanes.insert(lane, first_parent.clone());
+            state.insert(lane, first_parent.clone());
             for parent in commit.parents.iter().skip(1) {
                 let existing = state
-                    .reserved_lanes
                     .iter()
                     .find_map(|(lane, reserved)| (reserved == parent).then_some(*lane));
                 let merge_lane = existing.unwrap_or_else(|| {
                     let merge_lane = next_available_lane(state, lane);
-                    state.reserved_lanes.insert(merge_lane, parent.clone());
+                    state.insert(merge_lane, parent.clone());
                     merge_lane
                 });
                 merging_lanes.push(merge_lane);
@@ -1685,8 +1664,8 @@ fn repository_summary(path: &Path) -> Result<RepositorySummary, String> {
     let root = Path::new(&root_path);
     let history_head = history_head(root)?;
     let history_refs = history_refs(root, history_head.as_deref())?;
-    let page = commit_page(root, &history_refs, 0, GraphState::default())?;
     Ok(RepositorySummary {
+        page: commit_page(root, &history_refs, 0, GraphState::default())?,
         path: root.display().to_string(),
         name: root
             .file_name()
@@ -1698,9 +1677,6 @@ fn repository_summary(path: &Path) -> Result<RepositorySummary, String> {
         history_refs,
         status: repository_status(root)?,
         commit: commit_message_metadata(root)?,
-        commits: page.commits,
-        has_more_commits: page.has_more_commits,
-        graph_state: page.graph_state,
     })
 }
 
@@ -2612,14 +2588,8 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
 
         assert_eq!(first_page.commits[0].lane, 0);
         assert_eq!(first_page.commits[0].merging_lanes, [1]);
-        assert_eq!(
-            first_page.graph_state.reserved_lanes.get(&0).unwrap(),
-            "left"
-        );
-        assert_eq!(
-            first_page.graph_state.reserved_lanes.get(&1).unwrap(),
-            "right"
-        );
+        assert_eq!(first_page.graph_state.get(&0).unwrap(), "left");
+        assert_eq!(first_page.graph_state.get(&1).unwrap(), "right");
 
         let second_page = page_commits(
             vec![commit("left", &["right"]), commit("right", &[])],
@@ -2669,14 +2639,14 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
     #[test]
     fn rejects_invalid_graph_cursors_before_git_is_called() {
         let mut state = GraphState::default();
-        state.reserved_lanes.insert(usize::MAX, "a".repeat(40));
+        state.insert(usize::MAX, "a".repeat(40));
         assert_eq!(
             validate_graph_state(&state).unwrap_err(),
             "Invalid commit graph cursor"
         );
 
-        state.reserved_lanes.clear();
-        state.reserved_lanes.insert(0, "invalid".to_owned());
+        state.clear();
+        state.insert(0, "invalid".to_owned());
         assert_eq!(
             validate_graph_state(&state).unwrap_err(),
             "Invalid commit graph cursor"
