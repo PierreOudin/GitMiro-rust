@@ -750,27 +750,6 @@
   margin: 0 auto 0 0;
 }
 
-.commit-history-heading label {
-  color: var(--ink-muted);
-  font-size: 12px;
-}
-
-.commit-history-heading select {
-  min-height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--ink);
-  background: var(--surface);
-  font: inherit;
-  font-size: 12px;
-}
-
-.commit-history-heading select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 @media (max-width: 900px) {
   .repository-layout {
     grid-template-columns: minmax(150px, 200px) minmax(0, 1fr);

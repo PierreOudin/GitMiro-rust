@@ -2,12 +2,12 @@ import "./App.css";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type CSSProperties, type UIEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
 import { reachableCommitIds } from "./history-filter";
 import { isNearEnd } from "./scroll";
 
-type GraphState = { reserved_lanes: Record<string, string> };
+type GraphState = Record<string, string>;
 
 type RepositorySummary = {
   path: string;
@@ -211,11 +211,6 @@ function App() {
     };
   }, [repository?.path]);
 
-  // The list scrolls inside .commit-history, not the window. After a failed page the manual button retries.
-  function loadMoreWhenScrolledToEnd(event: UIEvent<HTMLDivElement>) {
-    if (!loadMoreFailedRef.current && isNearEnd(event.currentTarget)) void loadMoreCommits();
-  }
-
   // A clone error takes the focus: that announces it (a live region as well would read it twice), and a held Enter
   // cannot resubmit the form from there.
   useEffect(() => {
@@ -258,7 +253,7 @@ function App() {
         for (let offset = 1; offset <= panes.length; offset++) {
           const pane = panes[(start + step * offset + panes.length * offset) % panes.length];
           const target = pane.querySelector<HTMLElement>(".reference-item-selected")
-            ?? pane.querySelector<HTMLElement>("button:not(:disabled), select, textarea:not(:disabled)");
+            ?? pane.querySelector<HTMLElement>("button:not(:disabled), textarea:not(:disabled)");
           if (target) return target.focus(); // skip a pane with nothing to focus (no references yet)
         }
       }
@@ -267,9 +262,10 @@ function App() {
     return () => document.removeEventListener("keydown", handleKey);
   }, []);
 
-  function closeIdentityPrompt() {
-    setIdentityPrompt(null);
-    const opener = identityOpenerRef.current;
+  // Closes a dialog and gives the focus back to the control that opened it.
+  function closeDialog(close: (prompt: null) => void, openerRef: { current: HTMLElement | null }) {
+    close(null);
+    const opener = openerRef.current;
     focusTargetRef.current = () => opener;
   }
 
@@ -285,12 +281,6 @@ function App() {
     cloneOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setCloneError(null);
     setClonePrompt({ source: "", parent: "", folder: "" });
-  }
-
-  function closeClonePrompt() {
-    setClonePrompt(null);
-    const opener = cloneOpenerRef.current;
-    focusTargetRef.current = () => opener;
   }
 
   async function chooseCloneParent() {
@@ -345,7 +335,25 @@ function App() {
       const chosen = path ?? await open({ directory: true, multiple: false });
       if (!chosen || Array.isArray(chosen)) return;
       setActivity(`Opening ${chosen}…`);
-      await openRepositoryPath(chosen);
+      const opened = await invoke<RepositorySummary>("open_repository", { path: chosen });
+      setActivity(`Opened ${opened.name} on ${opened.branch}`);
+      resetHistoryPaging();
+      setHistoryFilter("");
+      statusRefreshRef.current++;
+      setStatusError(null);
+      diffRequestRef.current++;
+      clearPersistTimer();
+      setCommitMessage(opened.commit.draft);
+      setIsAmend(false);
+      setCommitError(null);
+      setIdentityPrompt(null);
+      selectedDiffRef.current = null;
+      setSelectedDiff(null);
+      setFileDiff(null);
+      setDiffError(null);
+      setRepository(opened);
+      setOpenGeneration((generation) => generation + 1);
+      setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
     } catch (error) {
       setError(String(error));
       setActivity("");
@@ -355,35 +363,15 @@ function App() {
     }
   }
 
-  async function openRepositoryPath(path: string) {
-    const opened = await invoke<RepositorySummary>("open_repository", { path });
-    setActivity(`Opened ${opened.name} on ${opened.branch}`);
-    resetHistoryPaging();
-    setHistoryFilter("");
-    statusRefreshRef.current++;
-    setStatusError(null);
-    diffRequestRef.current++;
-    if (commitPersistTimerRef.current !== null) {
-      window.clearTimeout(commitPersistTimerRef.current);
-      commitPersistTimerRef.current = null;
-    }
-    setCommitMessage(opened.commit.draft);
-    setIsAmend(false);
-    setCommitError(null);
-    setIdentityPrompt(null);
-    selectedDiffRef.current = null;
-    setSelectedDiff(null);
-    setFileDiff(null);
-    setDiffError(null);
-    setRepository(opened);
-    setOpenGeneration((generation) => generation + 1);
-    setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
-  }
-
   function removeRecentRepository(path: string, index: number) {
     setRecentRepositories((current) => current.filter((recent) => recent !== path));
     focusTargetRef.current = () =>
       recentRepositoryRefs.current[index] ?? recentRepositoryRefs.current[index - 1] ?? document.getElementById("recent-filter");
+  }
+
+  function clearPersistTimer() {
+    if (commitPersistTimerRef.current !== null) window.clearTimeout(commitPersistTimerRef.current);
+    commitPersistTimerRef.current = null;
   }
 
   function changeCommitMessage(message: string) {
@@ -391,7 +379,7 @@ function App() {
     setCommitError(null);
     const targetPath = repository?.path;
     if (!targetPath) return;
-    if (commitPersistTimerRef.current !== null) window.clearTimeout(commitPersistTimerRef.current);
+    clearPersistTimer();
     commitPersistTimerRef.current = window.setTimeout(() => {
       commitPersistTimerRef.current = null;
       void invoke("persist_commit_message", { path: targetPath, message }).catch((error) => {
@@ -400,18 +388,14 @@ function App() {
     }, 1000);
   }
 
-  function identityNeedsInput(metadata: CommitMetadata) {
-    const name = metadata.local_identity.name?.trim() || metadata.global_identity.name?.trim();
-    const email = metadata.local_identity.email?.trim() || metadata.global_identity.email?.trim();
-    return !name || !email;
-  }
 
   async function commitChanges(identity?: { name: string; email: string }, persistIdentity = false) {
     if (!repository || committingRef.current || changingStatusRef.current) return;
     // A merge can be concluded with nothing staged (its result may equal HEAD).
     if (!commitMessage.length || (!amending && repository.status.staged.length === 0 && !repository.status.merging)) return;
     if (amending && !repository.history_head) return;
-    if (!identity && identityNeedsInput(repository.commit)) {
+    const { local_identity: local, global_identity: global } = repository.commit;
+    if (!identity && !((local.name?.trim() || global.name?.trim()) && (local.email?.trim() || global.email?.trim()))) {
       identityOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setIdentityError(null);
       setIdentityPrompt({
@@ -430,10 +414,7 @@ function App() {
     focusTargetRef.current = () => document.getElementById("commit-message"); // disabled while committing
     const targetPath = repository.path;
     statusRefreshRef.current++; // a status read that started before the commit would show the old index
-    if (commitPersistTimerRef.current !== null) {
-      window.clearTimeout(commitPersistTimerRef.current);
-      commitPersistTimerRef.current = null;
-    }
+    clearPersistTimer();
     try {
       await invoke("persist_commit_message", { path: targetPath, message: commitMessage });
       const updated = await invoke<RepositorySummary>("commit_repository", {
@@ -569,38 +550,37 @@ function App() {
   function backToHistory() {
     const selection = selectedDiffRef.current;
     closeFileDiff();
+    // Falls back to the message box when that Diff button is gone (see the focus effect).
     focusTargetRef.current = () =>
-      (selection && document.getElementById(`diff-${selection.group}-${selection.pathBytes.join("-")}`))
-      ?? document.getElementById("history-branch-filter");
+      selection && document.getElementById(`diff-${selection.group}-${selection.pathBytes.join("-")}`);
   }
 
-  async function changeStatusEntry(entry: StatusEntry, action: "stage" | "unstage") {
+  // Runs a stage, unstage or resolve command on `pathBytes`, then shows the new status; a diff open on that file
+  // follows it into `nextGroup`.
+  async function changeStatus(
+    command: string,
+    args: Record<string, unknown>,
+    pathBytes: number[],
+    nextGroup: StatusGroup,
+    [running, done]: [string, string],
+    focusTarget: () => HTMLElement | null | undefined,
+  ) {
     if (!repository || changingStatusRef.current || committingRef.current) return;
     const targetPath = repository.path;
     changingStatusRef.current = true;
     setChangingStatus(true);
     const requestId = ++statusRefreshRef.current;
     setStatusError(null);
-    setActivity(`${action === "stage" ? "Staging" : "Unstaging"} ${entry.path}…`);
-    // The entry leaves its list: keep the focus on the same row of that list, which now holds the next entry.
-    const group = action === "stage" ? "unstaged" : "staged";
-    const index = repository.status[group].indexOf(entry);
-    focusTargetRef.current = () => {
-      const buttons = document.querySelectorAll<HTMLElement>(`button[data-group="${group}"]`);
-      return buttons[Math.min(index, buttons.length - 1)];
-    };
+    setActivity(running);
+    focusTargetRef.current = focusTarget;
     try {
-      const status = await invoke<RepositoryStatus>(`${action}_status_entry`, {
-        path: targetPath,
-        pathBytes: entry.path_bytes,
-      });
+      const status = await invoke<RepositoryStatus>(command, { path: targetPath, pathBytes, ...args });
       if (requestId === statusRefreshRef.current) {
-        setActivity(`${action === "stage" ? "Staged" : "Unstaged"} ${entry.path}`);
+        setActivity(done);
         setRepository((current) => current?.path === targetPath ? { ...current, status } : current);
         const currentSelection = selectedDiffRef.current;
-        if (currentSelection && samePathBytes(currentSelection.pathBytes, entry.path_bytes)) {
-          const nextGroup = action === "stage" ? "staged" : "unstaged";
-          const updatedEntry = status[nextGroup].find((candidate) => samePathBytes(candidate.path_bytes, entry.path_bytes));
+        if (currentSelection && samePathBytes(currentSelection.pathBytes, pathBytes)) {
+          const updatedEntry = status[nextGroup].find((candidate) => samePathBytes(candidate.path_bytes, pathBytes));
           if (updatedEntry) void viewFileDiff(updatedEntry, nextGroup);
           else closeFileDiff();
         }
@@ -616,40 +596,26 @@ function App() {
     }
   }
 
-  async function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
-    if (!repository || changingStatusRef.current || committingRef.current) return;
-    const targetPath = repository.path;
-    changingStatusRef.current = true;
-    setChangingStatus(true);
-    const requestId = ++statusRefreshRef.current;
-    setStatusError(null);
-    setActivity("Resolving the conflict…");
-    focusTargetRef.current = () => document.getElementById("commit-message"); // the Keep buttons are replaced
-    try {
-      const status = await invoke<RepositoryStatus>("resolve_conflict_file", {
-        path: targetPath,
-        pathBytes,
-        side,
-      });
-      if (requestId === statusRefreshRef.current) {
-        setActivity(`Conflict resolved with the ${side} side and staged`);
-        setRepository((current) => current?.path === targetPath ? { ...current, status } : current);
-        const currentSelection = selectedDiffRef.current;
-        if (currentSelection && samePathBytes(currentSelection.pathBytes, pathBytes)) {
-          const resolvedEntry = status.staged.find((candidate) => samePathBytes(candidate.path_bytes, pathBytes));
-          if (resolvedEntry) void viewFileDiff(resolvedEntry, "staged");
-          else closeFileDiff();
-        }
-      }
-    } catch (error) {
-      if (requestId === statusRefreshRef.current) {
-        setStatusError(String(error));
-        setActivity("");
-      }
-    } finally {
-      changingStatusRef.current = false;
-      setChangingStatus(false);
-    }
+  function changeStatusEntry(entry: StatusEntry, action: "stage" | "unstage") {
+    // The entry leaves its list: keep the focus on the same row of that list, which now holds the next entry.
+    const [group, nextGroup] = action === "stage" ? ["unstaged", "staged"] as const : ["staged", "unstaged"] as const;
+    const index = repository?.status[group].indexOf(entry) ?? 0;
+    const [running, done] = action === "stage" ? ["Staging", "Staged"] : ["Unstaging", "Unstaged"];
+    void changeStatus(`${action}_status_entry`, {}, entry.path_bytes, nextGroup, [`${running} ${entry.path}…`, `${done} ${entry.path}`], () => {
+      const buttons = document.querySelectorAll<HTMLElement>(`button[data-group="${group}"]`);
+      return buttons[Math.min(index, buttons.length - 1)];
+    });
+  }
+
+  function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
+    void changeStatus(
+      "resolve_conflict_file",
+      { side },
+      pathBytes,
+      "staged",
+      ["Resolving the conflict…", `Conflict resolved with the ${side} side and staged`],
+      () => document.getElementById("commit-message"), // the Keep buttons are replaced
+    );
   }
 
   return (
@@ -767,27 +733,12 @@ function App() {
                 <>
                   <div className="commit-history-heading">
                     <h2>Commit history</h2>
-                    <label htmlFor="history-branch-filter">Reference</label>
-                    <select
-                      id="history-branch-filter"
-                      value={historyFilter}
-                      onChange={(event) => setHistoryFilter(event.target.value)}
-                    >
-                      <option value="">All references</option>
-                      {REFERENCE_GROUPS.map(({ kind, label }) => (
-                        <optgroup label={label} key={kind}>
-                          {repository.history_refs.references
-                            .filter((reference) => reference.kind === kind)
-                            .map((reference) => {
-                              const key = referenceKey(reference);
-                              return <option value={key} key={key}>{reference.name}</option>;
-                            })}
-                        </optgroup>
-                      ))}
-                    </select>
                   </div>
                   {repository.commits.length ? (
-                    <div className="commit-history" onScroll={loadMoreWhenScrolledToEnd} style={{ "--graph-width": `${Math.max(40, repository.commits.reduce((widest, { lane }) => Math.max(widest, lane), 0) * GRAPH_LANE_WIDTH + 36)}px` } as CSSProperties}>
+                    <div className="commit-history" onScroll={(event) => {
+                      // The list scrolls here, not the window. After a failed page the button retries.
+                      if (!loadMoreFailedRef.current && isNearEnd(event.currentTarget)) void loadMoreCommits();
+                    }} style={{ "--graph-width": `${Math.max(40, repository.commits.reduce((widest, { lane }) => Math.max(widest, lane), 0) * GRAPH_LANE_WIDTH + 36)}px` } as CSSProperties}>
                       <ol className="commit-list">
                         {repository.commits.map((commit) => (
                           <li className={reachableCommits && !reachableCommits.has(commit.id) ? "commit-dimmed" : undefined} key={commit.id}>
@@ -1024,7 +975,7 @@ function App() {
             </label>
             {identityError && <p className="error-message" role="alert">{identityError}</p>}
             <footer>
-              <button className="button button-secondary" type="button" data-cancel disabled={committing} onClick={closeIdentityPrompt}>Cancel</button>
+              <button className="button button-secondary" type="button" data-cancel disabled={committing} onClick={() => closeDialog(setIdentityPrompt, identityOpenerRef)}>Cancel</button>
               <button className="button button-primary" type="submit" disabled={committing}>Continue</button>
             </footer>
           </form>
@@ -1093,7 +1044,7 @@ function App() {
                 className="button button-secondary"
                 type="button"
                 data-cancel={cloning ? undefined : ""}
-                onClick={() => (cloningRef.current ? void invoke("cancel_clone") : closeClonePrompt())}
+                onClick={() => (cloningRef.current ? void invoke("cancel_clone") : closeDialog(setClonePrompt, cloneOpenerRef))}
               >
                 Cancel
               </button>
