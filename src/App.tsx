@@ -2,7 +2,7 @@ import "./App.css";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type CSSProperties, type UIEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
 import { reachableCommitIds } from "./history-filter";
 import { isNearEnd } from "./scroll";
@@ -211,11 +211,6 @@ function App() {
     };
   }, [repository?.path]);
 
-  // The list scrolls inside .commit-history, not the window. After a failed page the manual button retries.
-  function loadMoreWhenScrolledToEnd(event: UIEvent<HTMLDivElement>) {
-    if (!loadMoreFailedRef.current && isNearEnd(event.currentTarget)) void loadMoreCommits();
-  }
-
   // A clone error takes the focus: that announces it (a live region as well would read it twice), and a held Enter
   // cannot resubmit the form from there.
   useEffect(() => {
@@ -340,7 +335,25 @@ function App() {
       const chosen = path ?? await open({ directory: true, multiple: false });
       if (!chosen || Array.isArray(chosen)) return;
       setActivity(`Opening ${chosen}…`);
-      await openRepositoryPath(chosen);
+      const opened = await invoke<RepositorySummary>("open_repository", { path: chosen });
+      setActivity(`Opened ${opened.name} on ${opened.branch}`);
+      resetHistoryPaging();
+      setHistoryFilter("");
+      statusRefreshRef.current++;
+      setStatusError(null);
+      diffRequestRef.current++;
+      clearPersistTimer();
+      setCommitMessage(opened.commit.draft);
+      setIsAmend(false);
+      setCommitError(null);
+      setIdentityPrompt(null);
+      selectedDiffRef.current = null;
+      setSelectedDiff(null);
+      setFileDiff(null);
+      setDiffError(null);
+      setRepository(opened);
+      setOpenGeneration((generation) => generation + 1);
+      setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
     } catch (error) {
       setError(String(error));
       setActivity("");
@@ -348,28 +361,6 @@ function App() {
       openingRef.current = false;
       setOpening(false);
     }
-  }
-
-  async function openRepositoryPath(path: string) {
-    const opened = await invoke<RepositorySummary>("open_repository", { path });
-    setActivity(`Opened ${opened.name} on ${opened.branch}`);
-    resetHistoryPaging();
-    setHistoryFilter("");
-    statusRefreshRef.current++;
-    setStatusError(null);
-    diffRequestRef.current++;
-    clearPersistTimer();
-    setCommitMessage(opened.commit.draft);
-    setIsAmend(false);
-    setCommitError(null);
-    setIdentityPrompt(null);
-    selectedDiffRef.current = null;
-    setSelectedDiff(null);
-    setFileDiff(null);
-    setDiffError(null);
-    setRepository(opened);
-    setOpenGeneration((generation) => generation + 1);
-    setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
   }
 
   function removeRecentRepository(path: string, index: number) {
@@ -397,18 +388,14 @@ function App() {
     }, 1000);
   }
 
-  function identityNeedsInput(metadata: CommitMetadata) {
-    const name = metadata.local_identity.name?.trim() || metadata.global_identity.name?.trim();
-    const email = metadata.local_identity.email?.trim() || metadata.global_identity.email?.trim();
-    return !name || !email;
-  }
 
   async function commitChanges(identity?: { name: string; email: string }, persistIdentity = false) {
     if (!repository || committingRef.current || changingStatusRef.current) return;
     // A merge can be concluded with nothing staged (its result may equal HEAD).
     if (!commitMessage.length || (!amending && repository.status.staged.length === 0 && !repository.status.merging)) return;
     if (amending && !repository.history_head) return;
-    if (!identity && identityNeedsInput(repository.commit)) {
+    const { local_identity: local, global_identity: global } = repository.commit;
+    if (!identity && !((local.name?.trim() || global.name?.trim()) && (local.email?.trim() || global.email?.trim()))) {
       identityOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setIdentityError(null);
       setIdentityPrompt({
@@ -748,7 +735,10 @@ function App() {
                     <h2>Commit history</h2>
                   </div>
                   {repository.commits.length ? (
-                    <div className="commit-history" onScroll={loadMoreWhenScrolledToEnd} style={{ "--graph-width": `${Math.max(40, repository.commits.reduce((widest, { lane }) => Math.max(widest, lane), 0) * GRAPH_LANE_WIDTH + 36)}px` } as CSSProperties}>
+                    <div className="commit-history" onScroll={(event) => {
+                      // The list scrolls here, not the window. After a failed page the button retries.
+                      if (!loadMoreFailedRef.current && isNearEnd(event.currentTarget)) void loadMoreCommits();
+                    }} style={{ "--graph-width": `${Math.max(40, repository.commits.reduce((widest, { lane }) => Math.max(widest, lane), 0) * GRAPH_LANE_WIDTH + 36)}px` } as CSSProperties}>
                       <ol className="commit-list">
                         {repository.commits.map((commit) => (
                           <li className={reachableCommits && !reachableCommits.has(commit.id) ? "commit-dimmed" : undefined} key={commit.id}>

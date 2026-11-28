@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -288,23 +288,6 @@ fn kill_process_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
-type Drained = io::Result<(Vec<u8>, bool)>;
-
-/// Waits for a reader thread until `deadline`; `None` means the pipe is still open.
-fn drained(
-    receiver: &mpsc::Receiver<Drained>,
-    deadline: Instant,
-    what: &str,
-) -> Result<Option<(Vec<u8>, bool)>, String> {
-    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(result) => result
-            .map(Some)
-            .map_err(|error| format!("Could not read {what}: {error}")),
-        Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!("Could not read {what}")),
-    }
-}
-
 /// When `collect_output` stops a Git that is still running.
 enum Stop<'a> {
     After(Duration),
@@ -394,11 +377,18 @@ fn collect_output(child: &mut Child, options: Collect) -> Result<(Output, bool),
     // lives. Do not wait for it past a short grace: the exit status is what matters then.
     let drain_deadline = Instant::now() + PIPE_DRAIN_GRACE;
     let mut pipes_held_open = false;
-    let mut drain = |receiver, what| -> Result<(Vec<u8>, bool), String> {
-        Ok(drained(receiver, drain_deadline, what)?.unwrap_or_else(|| {
-            pipes_held_open = true;
-            (Vec::new(), false)
-        }))
+    // Waits for a reader thread until the deadline; a pipe still open then reads as empty.
+    let mut drain = |receiver: &mpsc::Receiver<io::Result<(Vec<u8>, bool)>>,
+                     what: &str|
+     -> Result<(Vec<u8>, bool), String> {
+        match receiver.recv_timeout(drain_deadline.saturating_duration_since(Instant::now())) {
+            Ok(result) => result.map_err(|error| format!("Could not read {what}: {error}")),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                pipes_held_open = true;
+                Ok((Vec::new(), false))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!("Could not read {what}")),
+        }
     };
     let (stdout, stdout_truncated) = drain(&stdout_rx, "Git output")?;
     let (mut stderr, stderr_truncated) = drain(&stderr_rx, "Git error output")?;
@@ -610,7 +600,12 @@ fn add_status_entry(
         entries.push(status_entry(path, StatusKind::Added));
         entries.push(status_entry(original_path, StatusKind::Removed));
     } else {
-        entries.push(status_entry(path, status_kind(code)));
+        let kind = match code {
+            b'A' | b'C' | b'?' => StatusKind::Added,
+            b'D' => StatusKind::Removed,
+            _ => StatusKind::Modified,
+        };
+        entries.push(status_entry(path, kind));
     }
     Ok(())
 }
@@ -660,14 +655,6 @@ fn append_display_text(output: &mut String, text: &str) {
             }
             character => output.push(character),
         }
-    }
-}
-
-fn status_kind(code: u8) -> StatusKind {
-    match code {
-        b'A' | b'C' | b'?' => StatusKind::Added,
-        b'D' => StatusKind::Removed,
-        _ => StatusKind::Modified,
     }
 }
 
@@ -1024,17 +1011,6 @@ fn unstage_status_path(path: &Path, path_bytes: &[u8]) -> Result<RepositoryStatu
     change_index(path, args, path_bytes)
 }
 
-fn graph_reservations_for(state: &mut GraphState, hash: &str) -> Vec<usize> {
-    let lanes = state
-        .iter()
-        .filter_map(|(lane, reserved)| (reserved == hash).then_some(*lane))
-        .collect::<Vec<_>>();
-    for lane in &lanes {
-        state.remove(lane);
-    }
-    lanes
-}
-
 fn next_available_lane(state: &GraphState, min: usize) -> usize {
     (min..).find(|lane| !state.contains_key(lane)).unwrap()
 }
@@ -1052,7 +1028,14 @@ fn validate_graph_state(state: &GraphState) -> Result<(), String> {
 
 fn layout_commits(commits: &mut [Commit], state: &mut GraphState) {
     for commit in commits {
-        let reserved_lanes = graph_reservations_for(state, &commit.id);
+        // The lanes the commit's children reserved for it, released now that it is placed.
+        let reserved_lanes = state
+            .iter()
+            .filter_map(|(lane, reserved)| (*reserved == commit.id).then_some(*lane))
+            .collect::<Vec<_>>();
+        for lane in &reserved_lanes {
+            state.remove(lane);
+        }
         let child_count = reserved_lanes.len();
         let lane = reserved_lanes
             .first()
@@ -1710,14 +1693,6 @@ struct AppStateInner {
 }
 
 impl AppState {
-    fn set_open_root(&self, root: String) {
-        *self
-            .0
-            .open_root
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(root);
-    }
-
     /// Resolves `path` to its repository root and requires it to be the open repository.
     fn open_root(&self, path: &str) -> Result<String, String> {
         let open = self
@@ -1737,13 +1712,6 @@ impl AppState {
             Err("This repository is not the open repository; open it again".to_owned())
         }
     }
-
-    fn lock_mutations(&self) -> MutexGuard<'_, ()> {
-        self.0
-            .mutation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 #[tauri::command]
@@ -1755,7 +1723,11 @@ async fn open_repository(
     tauri::async_runtime::spawn_blocking(move || {
         let summary = repository_summary(Path::new(&path))?;
         // summary.path is the root Git reported; reusing it saves a Git spawn.
-        state.set_open_root(summary.path.clone());
+        *state
+            .0
+            .open_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(summary.path.clone());
         Ok(summary)
     })
     .await
@@ -1803,7 +1775,13 @@ async fn in_open_repository<T: Send + 'static>(
 ) -> Result<T, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _mutation = mutates.then(|| state.lock_mutations());
+        let _mutation = mutates.then(|| {
+            state
+                .0
+                .mutation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
         let root = state.open_root(&path)?;
         action(Path::new(&root))
     })
@@ -3124,7 +3102,7 @@ mod regression_tests {
         let other_path = other.path.to_str().unwrap();
 
         assert!(state.open_root(opened_path).is_err(), "nothing is open yet");
-        state.set_open_root(repository_root(Path::new(opened_path)).unwrap());
+        *state.0.open_root.lock().unwrap() = Some(repository_root(Path::new(opened_path)).unwrap());
 
         assert!(state.open_root(opened_path).is_ok());
         assert!(state.open_root(other_path).is_err());
