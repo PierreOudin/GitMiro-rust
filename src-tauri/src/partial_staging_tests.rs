@@ -596,6 +596,16 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
     assert_refused(result, "whole file");
     assert_eq!(content_state(&repo, "binary.dat"), before);
 
+    // Text that is not UTF-8 (Latin-1): Git prints a text diff, GitMiro classifies it as binary.
+    fs::write(repo.path.join("latin1.txt"), b"caf\xe9\n").unwrap();
+    repo.git(&["add", "latin1.txt"]);
+    let shown = diff(&repo, "latin1.txt", STAGED);
+    assert!(matches!(shown.kind, FileDiffKind::Binary));
+    let before = content_state(&repo, "latin1.txt");
+    let result = apply_selection(&repo.path, b"latin1.txt", STAGED, "", &[lines(0, &[0])]);
+    assert_refused(result, "whole file");
+    assert_eq!(content_state(&repo, "latin1.txt"), before);
+
     // Gitlink: classified as a submodule by its mode, not shown as text (pre-existing bug fixed by GM-73).
     repo.git(&[
         "update-index",
