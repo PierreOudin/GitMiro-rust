@@ -24,8 +24,9 @@ never turned into a whole-file stage.
 | `repository_status`, `file_diff`, `conflict_stages` | Entry lookup, conflict and gitlink detection |
 | `stage_status_path`, `unstage_status_path` | Whole-file actions stay unchanged and remain the explicit fallback the user picks |
 
-`file_diff` currently returns the raw patch as `Option<String>`, shown in a `<pre>`. It is extended, not replaced, in
-GM-73 (section 4); GM-75 switches the view to hunks and can then drop `patch`.
+`file_diff` currently returns the raw patch as `Option<String>`, shown in a `<pre>`, from a diff that is not pinned
+(no `--full-index`, no algorithm or inter-hunk pin). GM-73 moves it onto the single pinned-diff helper of section 4,
+the same one `apply_diff_selection` re-runs; GM-75 switches the view to hunks and can then drop `patch`.
 
 ## 3. Prerequisites GM-56 and GM-58
 
@@ -116,14 +117,22 @@ Parsing rules:
 Pinned diff command (stable output whatever the repository or user config):
 
 ```
-git -c diff.suppressBlankEmpty=false --literal-pathspecs diff [--cached | --no-index]
+git -c diff.suppressBlankEmpty=false --literal-pathspecs diff [--cached]
     --no-ext-diff --no-textconv --no-color --no-relative --no-renames --submodule=short
     --full-index --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic
     --src-prefix=a/ --dst-prefix=b/ -- <path>
 ```
 
+Untracked file: same options with `--no-index` and two paths, `-- NUL <path>` on Windows, `-- /dev/null <path>`
+elsewhere (as `file_diff` does today).
+
 `diff.suppressBlankEmpty=true` turns an empty context line into an empty output line (checked), so it is pinned too.
 Same blobs and modes plus pinned options give the same hunks, which is what makes indices stable.
+
+**One helper only.** The diff the page displays (`get_file_diff`) and the diff `apply_diff_selection` re-runs must come
+from the same Rust function with these options. If the display used another command (say, the repository's
+`diff.algorithm=histogram`), the blob ids would still match, the snapshot check would pass, and the indices would
+point at other lines: wrong lines staged, silently.
 
 ## 5. IPC contract and action algorithm
 
@@ -149,14 +158,21 @@ whole-file action.
 
 Algorithm, all inside `in_open_repository(.., mutates: true, ..)`:
 
-1. `check_git_path`; the selection is non-empty, has no duplicate hunk, and every line index exists and points to an
-   `Added` or `Removed` line. Otherwise: "Invalid selection".
+1. Shape, before any Git call: `check_git_path`; the selection is non-empty; no hunk index appears twice; inside
+   one `lines` list no index appears twice. Otherwise: "Invalid selection".
 2. `repository_status`: the entry is still in `group` and not `Conflicting`.
-3. Re-run the pinned diff, parse it. If its `DiffSnapshot` differs from the request, or a hunk index is out of range:
-   "The file changed since its diff was shown; review it again". No Git write has happened.
+3. Re-run the pinned diff (the same helper as `get_file_diff`), parse it. If its `DiffSnapshot` differs from the
+   request: "The file changed since its diff was shown; review it again". Then, against these hunks: every hunk index
+   exists and every line index exists and points to an `Added` or `Removed` line; otherwise "Invalid selection" (the
+   request is wrong, the file did not change). The index content has not changed at this point; `git status` may
+   have refreshed stat data in `.git/index` and run `post-index-change`, as any status refresh does.
 4. Eligibility (section 6), from the fresh diff: modes, kind, `filter` attribute
-   (`git check-attr --stdin -z filter`, path on stdin), and the direction-specific rules.
-5. Build the patch (pure function, unit-tested without Git):
+   (`git check-attr --stdin -z filter`, path on stdin), and the direction-specific rules. Intent-to-add: an unstaged
+   `Added` entry looks untracked to `parse_status` (porcelain `1 .A` and `? ` both become `Added`), so before treating
+   it as untracked, `conflict_stages` must return no index entry for the path; an entry there means
+   `git add -N`: refuse.
+5. Build the patch (pure function, unit-tested without Git). It walks `Hunk.lines` in order and keeps a line when
+   its index is in the selection set, so every diff line is emitted at most once whatever the request contains:
    - Stage (forward): selected `-`/`+` kept; unselected `-` becomes context; unselected `+` dropped.
    - Unstage (applied with `-R`): selected `-`/`+` kept; unselected `+` becomes context; unselected `-` dropped.
    - Hunks left without a change are dropped; an empty result is "Nothing selected".
@@ -186,7 +202,7 @@ against it.
 | No newline at end of file | Yes with the end-of-file rule | Yes | E6a/c/d pass, E6b refused by the rule |
 | Untracked file | Yes (creation patch with the selected lines) | n/a | E7 |
 | Staged new file (not in HEAD, includes the new side of a staged rename) | n/a | Yes, unless every added line is selected | E12; unstaging all of it leaves an empty blob, not a removal (E12b): "Unstage the whole file" |
-| Intent-to-add entry (`git add -N`) | Refused | Refused | Not tested |
+| Intent-to-add entry (`git add -N`) | Refused | Refused | Detected in step 4 (index entry present); `git apply` itself accepts a creation patch on it (checked during the review), so the refusal is Rust's |
 | Deleted file (worktree or index), old side of a rename | Refused | Refused | Whole-file action only |
 | Mode change with content | Content only, mode unchanged | Same | Builder emits no mode lines; not tested on Windows (`core.fileMode=false`), GM-73 tests it on macOS |
 | Mode-only change | Nothing to select | Same | No hunks; whole-file action |
@@ -204,7 +220,8 @@ Guaranteed:
 
 - **Exact bytes.** Only lines from Rust's own diff of the displayed blobs reach the index; whitespace and CRLF are
   kept (E4, E9).
-- **Stale page.** A snapshot mismatch is refused before any write.
+- **Stale page.** A snapshot mismatch is refused before any change to the index content (a status refresh may
+  still rewrite stat data, as it does today).
 - **All or nothing.** One `git apply` call writes the index once (lock file then rename) and applies every hunk or
   none; a failed apply leaves the index unchanged (E8a).
 - **Worktree untouched.** `--cached` only; unselected worktree lines stay (E2, E5).
@@ -245,12 +262,17 @@ Use the `regression_tests::TempRepo` helper. Assert the index with `git show :<p
   versions differ on the same file; whole-file stage and unstage still pass their existing tests.
 - GM-74 (lines): E2, E3, E6a/c/d, E14; selected `-` without its `+` and the reverse; several successive selections on
   the same file, checking index and worktree after each.
-- Special files: CRLF with `autocrlf=false` (E4), `autocrlf=true` (E5), untracked with `é space.txt` (E7), staged new
-  partial and full-unstage refusal (E12), unborn HEAD, staged rename (`git mv`, new side), mode + content (macOS).
-- Refusals without mutation (index blob id and worktree bytes compared before and after): stale snapshot, index
-  changed with `update-index --cacheinfo` after the diff, `index.lock` present, out-of-range or context line index,
-  duplicate hunk, empty selection, binary, submodule, symlink, conflict, `filter=lfs` attribute, deletion.
-- Config hardening: fixture with `apply.whitespace=error` and a trailing-space line; `diff.suppressBlankEmpty=true`.
+- Special files: CRLF with `autocrlf=false` (E4), `autocrlf=true` (E5), untracked with `é space.txt` (E7, quoted
+  header) and with `a b.txt` (ASCII with a space: unquoted header), staged new partial and full-unstage refusal (E12),
+  unborn HEAD, staged rename (`git mv`, new side), mode + content (macOS).
+- Refusals without content mutation (index blob id from `ls-files -s` and worktree bytes compared before and after,
+  not the `.git/index` file, which a status refresh may rewrite): stale snapshot, index changed with
+  `update-index --cacheinfo` after the diff, `index.lock` present, out-of-range hunk or line index, context line
+  index, duplicate hunk, duplicate line index (`lines: [2, 2]`), empty selection, binary, submodule, symlink,
+  conflict, `filter=lfs` attribute, deletion, intent-to-add.
+- Config hardening: fixture with `apply.whitespace=error` and a trailing-space line; `diff.suppressBlankEmpty=true`;
+  `diff.algorithm=histogram` and `diff.interHunkContext=10` set in the repository, where the displayed hunks and the
+  applied lines must still match.
 - Concurrency limit (E8b) is documented, not asserted as a refusal.
 
 ## 9. Experiments run (2026-11-28, Git 2.51.0.windows.1, throwaway repositories in the session scratch folder)
@@ -272,8 +294,11 @@ Use the `regression_tests::TempRepo` helper. Assert the index with `git show :<p
 | E13 | Hunk without trailing context not at end of file | Rejected (Git anchors it at the end) |
 | E14 | Two hunks, `+L5` alone, recomputed new start | Applied as expected |
 | E16 | Gitlink and symlink in `diff --cached --submodule=short` | `+Subproject commit <id>` and `+target` as text lines |
+| E17 | `git add -N` file vs untracked file, `ls-files --stage` (as `conflict_stages`) | Intent-to-add listed (`e69de29`, stage 0) while status shows `1 .A`; untracked file not listed |
 
-Not run: a real mode change (Windows `core.fileMode=false`), intent-to-add, non-UTF-8 paths (impossible on Windows).
+Not run: a real mode change (Windows `core.fileMode=false`), non-UTF-8 paths (impossible on Windows). Intent-to-add
+and a duplicated `+` line were checked by the owner-run code review (2026-11-29): `git apply --cached` accepts both,
+hence the Rust checks in steps 1, 3 and 4.
 
 ## 10. Sign-off after PR #7
 
@@ -298,5 +323,8 @@ commit signing is unaffected: `git commit` still honors the user's Git configura
 - Owner decisions (2026-11-28): architecture approved, external-writer limit and the non-UTF-8 content refusal
   accepted for the first version (section 7, section 6); GM-56 closed and the GM-58 dependency removed (section 3);
   sign-off deviation accepted (section 10).
+- Code review of this document (2026-11-29, run by the owner): 3 important and 4 minor findings, all applied
+  (single pinned-diff helper, intent-to-add detection, duplicate line indices, validation order, `--no-index` paths,
+  status refresh wording, unquoted path fixture).
 - GM-73: the `Subproject commit` misclassification (section 4) is a pre-existing bug fixed on the way.
 - Mode-change behavior is designed but not verified on Windows; GM-73 needs a macOS run of that test.
