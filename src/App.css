@@ -525,6 +525,141 @@
   white-space: pre;
 }
 
+.file-diff-other {
+  margin-left: auto;
+}
+
+.file-diff-error,
+.diff-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.file-diff-error > p {
+  flex: 1;
+  margin: 0;
+}
+
+.diff-note {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 12px;
+}
+
+.file-diff-header {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.file-diff-header summary {
+  cursor: default;
+}
+
+.file-diff-header summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.file-diff-header pre {
+  overflow: auto;
+  margin: 6px 0 0;
+  font: 11px/1.55 "Geist Mono", monospace;
+}
+
+/* The hunks scroll together, both ways: long lines keep their spaces and never wrap. */
+.diff-hunks {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  background: var(--surface);
+}
+
+.diff-hunks-content {
+  width: max-content;
+  min-width: 100%;
+  padding-bottom: 14px;
+}
+
+.diff-hunk-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-block: 1px solid var(--border);
+  color: var(--ink-muted);
+  background: var(--surface-window);
+  font: 11px "Geist Mono", monospace;
+}
+
+.diff-hunk + .diff-hunk {
+  margin-top: 10px;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 26px 5ch 5ch 2ch auto;
+  align-items: start;
+  color: var(--ink);
+  font: 11px/1.7 "Geist Mono", monospace;
+}
+
+.diff-line input {
+  width: 13px;
+  height: 13px;
+  margin: 3px 0 0 8px;
+  accent-color: var(--accent);
+}
+
+.diff-line input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.diff-number {
+  padding-right: 8px;
+  color: var(--ink-muted);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-sign {
+  user-select: none;
+}
+
+.diff-text {
+  padding-right: 14px;
+  tab-size: 4;
+  white-space: pre;
+}
+
+.diff-cr {
+  color: var(--ink-muted);
+}
+
+.diff-added {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+
+.diff-removed {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+}
+
+.diff-line-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.diff-no-newline {
+  padding-left: calc(26px + 12ch);
+  color: var(--ink-muted);
+  font: italic 11px/1.7 "Geist Mono", monospace;
+}
+
 .repository-view h2 {
   margin: 0 0 12px;
   color: var(--ink);
