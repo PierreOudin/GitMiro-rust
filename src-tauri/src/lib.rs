@@ -300,8 +300,9 @@ impl Default for Collect<'_> {
 fn kill_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
+        // "--" first: procps-ng 4.0.4 (Ubuntu 24.04) reads "-1234" as "-1", which kills every process of the user.
         let _ = Command::new("kill")
-            .args(["-9", &format!("-{}", child.id())])
+            .args(["-9", "--", &format!("-{}", child.id())])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -2898,6 +2899,40 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
         assert_eq!(
             error,
             "Failed to open repository, could not find a repository in the specified path"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kills_the_whole_process_group_of_a_clone() {
+        use super::kill_process_tree;
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        // Like `run_clone`: a group of its own, with a grandchild (a transport, an index-pack) in it.
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut grandchild = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut grandchild)
+            .unwrap();
+        kill_process_tree(&mut child);
+        child.wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300)); // until init reaps it
+        let alive = Command::new("kill")
+            .args(["-0", grandchild.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            !alive.success(),
+            "grandchild {} survived",
+            grandchild.trim()
         );
     }
 
