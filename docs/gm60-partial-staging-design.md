@@ -27,6 +27,8 @@ never turned into a whole-file stage.
 `file_diff` currently returns the raw patch as `Option<String>`, shown in a `<pre>`, from a diff that is not pinned
 (no `--full-index`, no algorithm or inter-hunk pin). GM-73 moves it onto the single pinned-diff helper of section 4,
 the same one `apply_diff_selection` re-runs; GM-75 switches the view to hunks and can then drop `patch`.
+Accepted until then: the raw header shown in the `<pre>` now has full blob ids and, whatever `core.quotePath` says,
+non-ASCII names quoted in octal (`"b/caf\303\251.txt"`).
 
 ## 3. Prerequisites GM-56 and GM-58
 
@@ -68,14 +70,15 @@ Parsing rules:
 - Only UTF-8 diffs get hunks (today a non-UTF-8 patch is already classified `Binary`), so `text` holds the exact bytes.
 - Classify by the header modes, not by text: `160000` is a submodule, `120000` a symlink. Note: the current
   `file_diff` looks for lines starting with `Submodule `, but `--submodule=short` prints `Subproject commit <id>`
-  (E16), so a gitlink is reported as `Text` today. GM-73 fixes it with the mode check.
+  (E16), so a gitlink is reported as `Text` today. GM-73 fixes it with the mode check. A symlink keeps the `Text`
+  kind (its target is readable) but gets no hunks, so the page offers no selection on it.
 - The page enables selection when `kind` is `Text` and there are hunks; every other refusal comes from the action
   (section 6), so displaying a diff costs no extra Git call.
 
 Pinned diff command (stable output whatever the repository or user config):
 
 ```
-git -c diff.suppressBlankEmpty=false --literal-pathspecs diff [--cached]
+git -c diff.suppressBlankEmpty=false -c core.quotePath=true --literal-pathspecs diff [--cached]
     --no-ext-diff --no-textconv --no-color --no-relative --no-renames --submodule=short
     --full-index --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic
     --src-prefix=a/ --dst-prefix=b/ -- <path>
@@ -85,6 +88,9 @@ Untracked file: same options with `--no-index` and two paths, `-- NUL <path>` on
 elsewhere (as `file_diff` does today).
 
 `diff.suppressBlankEmpty=true` turns an empty context line into an empty output line (checked), so it is pinned too.
+`core.quotePath=true` (GM-73): with `false`, a non-UTF-8 path is printed raw in the header and the diff would be
+classified as binary. `GIT_DIFF_OPTS` is removed from the environment of this command: `-u<n>` there overrides
+`--unified=3` (checked, GM-74 review), and a hunk without context would be anchored at the end of the file (E13).
 Same blobs and modes plus pinned options give the same hunks, which is what makes indices stable.
 
 **One helper only.** The diff the page displays (`get_file_diff`) and the diff `apply_diff_selection` re-runs must come

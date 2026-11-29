@@ -641,9 +641,11 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
         &format!("120000,{},link", blob.trim()),
     ]);
     let shown = diff(&repo, "link", STAGED);
+    // Its target stays readable as text, but nothing is offered for selection.
     assert!(matches!(shown.kind, FileDiffKind::Text));
+    assert!(shown.hunks.is_empty(), "{:?}", shown.patch);
     assert_refused(&repo, "link", "symbolic links", || {
-        apply(&repo, "link", STAGED, &shown, vec![whole(&shown, 0)])
+        apply(&repo, "link", STAGED, &shown, vec![lines(0, &[0])])
     });
 
     // Filter attribute: refused whatever the filter does to the diff.
@@ -724,6 +726,41 @@ fn ignores_repository_diff_and_apply_settings() {
         base.replace("l3\n", "L3  \n").as_bytes()
     );
     let shown = diff(&repo, "file.txt", UNSTAGED);
+    apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]).unwrap();
+    assert_eq!(index(&repo, "file.txt"), changed.as_bytes());
+}
+
+#[test]
+fn keeps_three_context_lines_whatever_git_diff_opts() {
+    // `GIT_DIFF_OPTS` is read from the environment: rerun this test in a child process that has it, rather than
+    // changing the environment of the whole test process.
+    if std::env::var_os("GIT_DIFF_OPTS").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "partial_staging_tests::keeps_three_context_lines_whatever_git_diff_opts",
+            ])
+            .env("GIT_DIFF_OPTS", "-u0")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+        return;
+    }
+    let repo = TempRepo::new();
+    let base = numbered(20);
+    repo.commit_file("file.txt", &base, "base");
+    let changed = base.replace("l10\n", "L10\n");
+    repo.write("file.txt", &changed);
+    let shown = diff(&repo, "file.txt", UNSTAGED);
+    assert_eq!(
+        (shown.hunks[0].old_start, shown.hunks[0].lines.len()),
+        (7, 8)
+    );
+    // Without context, `git apply` would anchor this middle-of-file hunk at the end of the file (E13).
     apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]).unwrap();
     assert_eq!(index(&repo, "file.txt"), changed.as_bytes());
 }
@@ -1307,7 +1344,7 @@ fn offers_no_hunks_for_a_type_change_from_an_empty_file() {
     let shown = diff(&repo, "empty", STAGED);
     assert!(matches!(shown.kind, FileDiffKind::Text));
     assert!(shown.hunks.is_empty(), "{:?}", shown.patch);
-    assert_refused(&repo, "empty", "Invalid selection", || {
+    assert_refused(&repo, "empty", "symbolic links", || {
         apply_selection(
             &repo.path,
             b"empty",

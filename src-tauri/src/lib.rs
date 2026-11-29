@@ -968,6 +968,8 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         "--",
     ]);
     let mut command = git_in(path, &args);
+    // `GIT_DIFF_OPTS=-u<n>` would override `--unified=3`.
+    command.env_remove("GIT_DIFF_OPTS");
     if untracked {
         command.arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
     }
@@ -999,9 +1001,12 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
     let snapshot = diff_header(&patch).to_owned();
     // By mode, not by text: `--submodule=short` prints a gitlink as a `Subproject commit <id>` text line. The whole
     // patch is scanned, since a type change prints a second file header after the first one's hunks; hunk lines
-    // start with ' ', '+' or '-', so they never look like a mode line.
+    // start with ' ', '+' or '-', so they never look like a mode line. A symlink stays `Text` (its target is
+    // readable) but gets no hunks: it can only be staged as a whole file.
     let (kind, hunks) = if header_modes(&patch).any(|mode| mode == "160000") {
         (FileDiffKind::Submodule, Vec::new())
+    } else if header_modes(&patch).any(|mode| mode == "120000") {
+        (FileDiffKind::Text, Vec::new())
     } else {
         (FileDiffKind::Text, parse_hunks(&patch).unwrap_or_default())
     };
@@ -1116,6 +1121,19 @@ fn selection_patch(
 ) -> Result<String, String> {
     use std::fmt::Write as _;
 
+    // Before the indices: a symlink or a deletion has no hunks to select, and the refusal must say why.
+    if header_modes(header).any(|mode| mode == "160000" || mode == "120000") {
+        return Err(
+            "Submodules and symbolic links can only be staged or unstaged as a whole file"
+                .to_owned(),
+        );
+    }
+    if header
+        .lines()
+        .any(|line| line.starts_with("deleted file mode "))
+    {
+        return Err("A deleted file can only be staged or unstaged as a whole file".to_owned());
+    }
     let invalid = || "Invalid selection".to_owned();
     let mut selected: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for choice in selection {
@@ -1135,18 +1153,6 @@ fn selection_patch(
     }
     if selected.is_empty() {
         return Err(invalid());
-    }
-    if header_modes(header).any(|mode| mode == "160000" || mode == "120000") {
-        return Err(
-            "Submodules and symbolic links can only be staged or unstaged as a whole file"
-                .to_owned(),
-        );
-    }
-    if header
-        .lines()
-        .any(|line| line.starts_with("deleted file mode "))
-    {
-        return Err("A deleted file can only be staged or unstaged as a whole file".to_owned());
     }
     let new_file_mode = header
         .lines()
