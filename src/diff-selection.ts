@@ -68,6 +68,14 @@ export function selectionBlocker(diff: { hunks: Hunk[]; snapshot: string | null 
   return null;
 }
 
+/** Whether `selection` would unstage every line of a staged new file, which Rust refuses (it would leave an empty
+ * blob, not a removal): only the whole-file Unstage removes it. */
+export function unstagesAllOfNewFile(diff: { hunks: Hunk[]; snapshot: string | null }, group: StatusGroup, selection: HunkSelection[]) {
+  return group === "staged" && /^new file mode /m.test(diff.snapshot ?? "")
+    && selection.reduce((count, { lines }) => count + lines.length, 0)
+      === diff.hunks.reduce((count, { lines }) => count + lines.length, 0);
+}
+
 /** The group whose diff to show after the index changed: the same one while it still lists the file, else the other. */
 export function diffGroupAfterChange(
   status: Record<StatusGroup, Array<{ path_bytes: number[] }>>,

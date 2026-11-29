@@ -931,3 +931,8 @@
   color: var(--ink-muted);
   font-size: 12px;
 }
+
+.diff-toolbar p {
+  margin: 0;
+  font-size: 12px;
+}

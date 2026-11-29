@@ -9,6 +9,7 @@ import {
   selectionBlocker,
   toggleLine,
   toSelection,
+  unstagesAllOfNewFile,
   wholeHunk,
 } from "../src/diff-selection.ts";
 
@@ -81,4 +82,16 @@ test("after an action the diff stays on its group while it lists the file, else 
   assert.equal(diffGroupAfterChange(stagedOnly, [97], "unstaged"), "staged");
   assert.equal(diffGroupAfterChange(stagedOnly, [99], "unstaged"), null);
   assert.equal(diffGroupAfterChange(stagedOnly, [97, 0], "staged"), null); // byte identity, not prefix
+});
+
+test("unstaging every line of a staged new file is recognised, so the page can point to the whole-file Unstage", () => {
+  const created = {
+    snapshot: ["diff --git a/n b/n", "new file mode 100644", "index 0000..1111", "--- /dev/null", "+++ b/n", ""].join("\n"),
+    hunks: [{ old_start: 0, new_start: 1, lines: [line("added"), line("added"), line("added")] }],
+  };
+  assert.equal(unstagesAllOfNewFile(created, "staged", wholeHunk(created.hunks, 0)), true);
+  assert.equal(unstagesAllOfNewFile(created, "staged", [{ hunk: 0, lines: [0, 2] }]), false);
+  assert.equal(unstagesAllOfNewFile(created, "unstaged", wholeHunk(created.hunks, 0)), false); // staging is fine
+  const modified = { snapshot: "diff --git a/f b/f\nindex 1111..2222 100644\n", hunks: [hunk] };
+  assert.equal(unstagesAllOfNewFile(modified, "staged", wholeHunk([hunk], 0)), false);
 });
