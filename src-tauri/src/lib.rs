@@ -2335,13 +2335,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMIT_PAGE_SIZE, Collect, Commit, CommitIdentity, ConflictSide, ConflictVersionKind,
-        FileDiffKind, GraphState, MAX_GIT_STDERR_BYTES, MAX_GIT_STDOUT_BYTES, StatusGroup,
-        StatusKind, collect_output, commit_changes, commit_message_metadata, commit_page,
-        current_branch, file_diff, history_head, history_refs, is_commit_id, is_gitlink,
-        page_commits, parse_commits, parse_status, read_capped, repository_root, repository_status,
-        resolve_conflict_side, stage_status_path, unstage_status_path, validate_graph_state,
-        write_commit_message,
+        COMMIT_PAGE_SIZE, Commit, CommitIdentity, ConflictSide, ConflictVersionKind, FileDiffKind,
+        GraphState, MAX_GIT_STDOUT_BYTES, StatusGroup, StatusKind, commit_changes,
+        commit_message_metadata, commit_page, current_branch, file_diff, history_head,
+        history_refs, is_commit_id, is_gitlink, page_commits, parse_commits, parse_status,
+        read_capped, repository_root, repository_status, resolve_conflict_side, stage_status_path,
+        unstage_status_path, validate_graph_state, write_commit_message,
     };
 
     #[test]
@@ -2528,7 +2527,10 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
         )
         .unwrap();
         #[cfg(unix)]
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         run_git(&["config", "core.hooksPath", "hooks"]);
         fs::write(path.join("staged.txt"), "staged\n").unwrap();
         run_git(&["add", "staged.txt"]);
@@ -2901,6 +2903,7 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
     #[cfg(windows)]
     #[test]
     fn drains_both_child_pipes_before_waiting_for_exit() {
+        use super::{Collect, MAX_GIT_STDERR_BYTES, collect_output};
         use std::process::{Command, Stdio};
 
         let mut child = Command::new("powershell")
