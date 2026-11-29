@@ -734,7 +734,8 @@ function App() {
   }
 
   // Stages (unstaged diff) or unstages (staged diff) lines of the displayed diff. Rust checks the snapshot and rebuilds
-  // the patch; a stale diff is refused with an error and a reload, never re-applied nor turned into a whole-file action.
+  // the patch; a stale diff is refused with an error and a Reload diff button, never re-applied nor turned into a
+  // whole-file action.
   async function applyLineSelection(selection: HunkSelection[], noun: string) {
     const current = selectedDiffRef.current;
     const snapshot = fileDiff?.snapshot;
@@ -760,9 +761,12 @@ function App() {
       });
       if (requestId === statusRefreshRef.current) {
         setRepository((repo) => repo?.path === targetPath ? { ...repo, status } : repo);
-        const group = stillShown() ? followFileDiff(status, current) : null;
-        setActivity(`${done} ${noun} of ${current.path}${group && group !== current.group
-          ? `. No ${current.group} changes left; showing its ${group} changes` : ""}`);
+        // Follow the file even if its Diff button was clicked again meanwhile (a new selection object, maybe read
+        // before the apply); another file's diff stays as it is.
+        const shown = selectedDiffRef.current;
+        const group = shown && samePathBytes(shown.pathBytes, current.pathBytes) ? followFileDiff(status, shown) : null;
+        setActivity(`${done} ${noun} of ${current.path}${group && group !== shown?.group
+          ? `. No ${shown?.group} changes left; showing its ${group} changes` : ""}`);
       }
     } catch (error) {
       if (requestId === statusRefreshRef.current) {
