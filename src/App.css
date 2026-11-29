@@ -624,9 +624,9 @@
   padding-right: 8px;
   color: var(--ink-muted);
   text-align: right;
-  user-select: none;
 }
 
+.diff-number,
 .diff-sign {
   user-select: none;
 }

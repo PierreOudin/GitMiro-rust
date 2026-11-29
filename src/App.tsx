@@ -161,7 +161,8 @@ function DiffHunks({ hunks, group, keys, busy, blocker, unstagesAll, onToggle, o
   const verb = group === "unstaged" ? "Stage" : "Unstage";
   const selection = toSelection(keys);
   const allSelected = keys.size > 0 && unstagesAll(selection);
-  const wholeFileOnly = allSelected || (hunks.length === 1 && unstagesAll(wholeHunk(hunks, 0)));
+  // A staged new file is diffed against /dev/null: always one hunk.
+  const wholeFileOnly = allSelected || unstagesAll(wholeHunk(hunks, 0));
   return (
     <>
       {blocker ? <p className="muted diff-note" role="status">{blocker}</p> : (
@@ -196,7 +197,6 @@ function DiffHunks({ hunks, group, keys, busy, blocker, unstagesAll, onToggle, o
                       type="button"
                       aria-label={`${verb} hunk ${position}`}
                       disabled={busy || unstagesAll(wholeHunk(hunks, hunkIndex))}
-                      title={unstagesAll(wholeHunk(hunks, hunkIndex)) ? "Use Unstage on the whole file to remove a new file from the index" : undefined}
                       onClick={() => onApply(wholeHunk(hunks, hunkIndex), `hunk ${hunkIndex + 1}`)}
                     >
                       {verb} hunk
@@ -328,19 +328,7 @@ function App() {
     let active = true;
     let unlisten: (() => void) | undefined;
     void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused || changingStatusRef.current || committingRef.current) return;
-      const refreshId = ++statusRefreshRef.current;
-      void invoke<RepositoryStatus>("refresh_repository_status", { path: repository.path })
-        .then((status) => {
-          if (active && refreshId === statusRefreshRef.current) {
-            setStatusError(null);
-            setRepository((current) => current?.path === repository.path ? { ...current, status } : current);
-            refreshOpenDiff(status);
-          }
-        })
-        .catch((error) => {
-          if (active && refreshId === statusRefreshRef.current) setStatusError(String(error));
-        });
+      if (focused) void refreshStatusAndDiff(setStatusError);
     }).then((stop) => {
       if (active) unlisten = stop;
       else stop();
@@ -619,6 +607,7 @@ function App() {
   }, [repository?.commits, branchReference, historyFilter]);
 
   const diffKeys = selectedKeys(lineSelection, fileDiff?.snapshot);
+  const diffBody = fileDiff?.patch?.slice(fileDiff.snapshot?.length ?? 0); // the patch without its header
   const otherDiffGroup = (["staged", "unstaged"] as const).find((group) => selectedDiff && group !== selectedDiff.group
     && repository?.status[group].some((entry) => samePathBytes(entry.path_bytes, selectedDiff.pathBytes)));
 
@@ -759,7 +748,6 @@ function App() {
     setDiffError(null);
     setActivity(`${running} ${noun} of ${current.path}…`);
     focusHunkAction(selection[0].hunk);
-    const focusTarget = focusTargetRef.current;
     // Opening another diff or going back to history stays possible meanwhile: the result must not reopen this one.
     const stillShown = () => selectedDiffRef.current === current;
     try {
@@ -787,28 +775,25 @@ function App() {
         setActivity("");
       }
     } finally {
-      if (!stillShown() && focusTargetRef.current === focusTarget) focusTargetRef.current = null;
       changingStatusRef.current = false;
       setChangingStatus(false);
     }
   }
 
-  // Re-reads the status and the diff, for instance after a stale-snapshot error; the selection is kept only if the
-  // diff did not change.
-  async function reloadFileDiff() {
-    const current = selectedDiffRef.current;
-    if (!repository || !current || changingStatusRef.current || committingRef.current) return;
+  // Re-reads the status, then the open diff: on window focus, and from Reload diff after an error. Only refs, setters
+  // and the repository path are used, so the focus effect's copy of this function stays valid.
+  async function refreshStatusAndDiff(onError: (message: string) => void) {
+    if (!repository || changingStatusRef.current || committingRef.current) return;
     const targetPath = repository.path;
     const refreshId = ++statusRefreshRef.current;
     try {
       const status = await invoke<RepositoryStatus>("refresh_repository_status", { path: targetPath });
-      if (refreshId !== statusRefreshRef.current || selectedDiffRef.current !== current) return;
+      if (refreshId !== statusRefreshRef.current || repositoryPathRef.current !== targetPath) return;
       setStatusError(null);
       setRepository((repo) => repo?.path === targetPath ? { ...repo, status } : repo);
-      focusHunkAction(0);
-      followFileDiff(status, current);
+      refreshOpenDiff(status);
     } catch (error) {
-      if (refreshId === statusRefreshRef.current) setDiffError(String(error));
+      if (refreshId === statusRefreshRef.current) onError(String(error));
     }
   }
 
@@ -953,7 +938,12 @@ function App() {
                   {diffError && (
                     <div className="file-diff-error">
                       <p className="error-message" role="alert">{diffError}</p>
-                      <button className="button button-secondary" type="button" disabled={changingStatus || committing} onClick={() => void reloadFileDiff()}>
+                      <button className="button button-secondary" type="button" disabled={changingStatus || committing} onClick={() => {
+                        // The button goes with the error; the focus moves to the hunk it is above.
+                        focusHunkAction(0);
+                        setDiffError(null);
+                        void refreshStatusAndDiff(setDiffError);
+                      }}>
                         Reload diff
                       </button>
                     </div>
@@ -1025,9 +1015,8 @@ function App() {
                         // A symlink, a mode-only change or an empty file: shown without the header, nothing to select.
                         <>
                           {fileDiff.kind === "text" && <p className="muted diff-note">{selectionBlocker(fileDiff)}</p>}
-                          {fileDiff.patch?.slice(fileDiff.snapshot?.length ?? 0) ? (
-                            <pre className="file-diff-patch">{fileDiff.patch.slice(fileDiff.snapshot?.length ?? 0)}</pre>
-                          ) : <p className="muted diff-note">No content change.</p>}
+                          {diffBody ? <pre className="file-diff-patch">{diffBody}</pre>
+                            : <p className="muted diff-note">No content change.</p>}
                         </>
                       )}
                     </>
