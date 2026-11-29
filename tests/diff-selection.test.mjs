@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   diffGroupAfterChange,
   hunkRange,
+  keepsShownDiff,
   lineKey,
   numberLines,
   selectedKeys,
@@ -94,4 +95,15 @@ test("unstaging every line of a staged new file is recognised, so the page can p
   assert.equal(unstagesAllOfNewFile(created, "unstaged", wholeHunk(created.hunks, 0)), false); // staging is fine
   const modified = { snapshot: "diff --git a/f b/f\nindex 1111..2222 100644\n", hunks: [hunk] };
   assert.equal(unstagesAllOfNewFile(modified, "staged", wholeHunk([hunk], 0)), false);
+});
+
+test("a re-read diff keeps the shown one only with the same snapshot and hunk count", () => {
+  const hunk = { old_start: 1, new_start: 1, lines: [] };
+  const shown = { snapshot: "diff --git a/f b/f\n", hunks: [hunk] };
+  assert.equal(keepsShownDiff(shown, { snapshot: shown.snapshot, hunks: [hunk] }), true);
+  // A `filter` attribute added in .gitattributes: same blobs, no hunks any more.
+  assert.equal(keepsShownDiff(shown, { snapshot: shown.snapshot, hunks: [] }), false);
+  assert.equal(keepsShownDiff(shown, { snapshot: "diff --git a/f b/f\nindex 1..2\n", hunks: [hunk] }), false);
+  assert.equal(keepsShownDiff(null, shown), false);
+  assert.equal(keepsShownDiff({ snapshot: null, hunks: [] }, { snapshot: null, hunks: [] }), false);
 });

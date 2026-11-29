@@ -597,7 +597,8 @@
 
 .diff-line {
   display: grid;
-  grid-template-columns: 26px 5ch 5ch 2ch auto;
+  /* Line numbers up to 6 digits, plus the 8px padding inside the border-box. */
+  grid-template-columns: 26px calc(6ch + 8px) calc(6ch + 8px) 2ch auto;
   align-items: start;
   color: var(--ink);
   font: 11px/1.7 "Geist Mono", monospace;

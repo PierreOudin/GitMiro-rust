@@ -11,6 +11,7 @@ import {
   type StatusGroup,
   diffGroupAfterChange,
   hunkRange,
+  keepsShownDiff,
   lineKey,
   numberLines,
   samePathBytes,
@@ -303,6 +304,7 @@ function App() {
   const loadingMoreRef = useRef(false);
   const loadMoreFailedRef = useRef(false);
   const repositoryPathRef = useRef<string | null>(null);
+  const fileDiffRef = useRef<FileDiff | null>(null);
   const identityOpenerRef = useRef<HTMLElement | null>(null);
   const cloneOpenerRef = useRef<HTMLElement | null>(null);
   const cloningRef = useRef(false);
@@ -317,6 +319,7 @@ function App() {
   const recentRepositoryRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   repositoryPathRef.current = repository?.path ?? null;
+  fileDiffRef.current = fileDiff;
 
   // Only when a repository is opened: status refreshes replace `repository` and must not move the focus.
   useEffect(() => {
@@ -697,8 +700,8 @@ function App() {
   }
 
   // After a status refresh that the user did not ask for (window focus): an open diff follows its file without
-  // flashing, and keeps its selection while its snapshot is unchanged. Only refs, setters and the repository path
-  // are used, so the effect's copy of this function stays valid.
+  // flashing, and keeps its selection while its snapshot and hunks are unchanged. Only refs, setters and the
+  // repository path are used, so the effect's copy of this function stays valid.
   function refreshOpenDiff(status: RepositoryStatus) {
     const current = selectedDiffRef.current;
     if (!current || !repository) return;
@@ -708,11 +711,17 @@ function App() {
       return;
     }
     const requestId = ++diffRequestRef.current;
+    // ponytail: re-reads the open diff on every focus (get_file_diff runs its own status scan, about 4 Git processes
+    // per focus with the status refresh); limit that scan to the file's path if focus refreshes get slow.
     invoke<FileDiff>("get_file_diff", { path: repository.path, pathBytes: current.pathBytes, group: current.group })
       .then((diff) => {
         if (requestId !== diffRequestRef.current) return;
-        setFileDiff((shown) => shown?.snapshot && shown.snapshot === diff.snapshot ? shown : diff);
-        setDiffError(null);
+        // An unchanged diff keeps its selection and its error (a refused line action stays explained); Reload diff
+        // clears the error itself.
+        if (!keepsShownDiff(fileDiffRef.current, diff)) {
+          setFileDiff(diff);
+          setDiffError(null);
+        }
         setDiffLoading(false);
       })
       .catch((error) => {

@@ -76,6 +76,12 @@ export function unstagesAllOfNewFile(diff: { hunks: Hunk[]; snapshot: string | n
       === diff.hunks.reduce((count, { lines }) => count + lines.length, 0);
 }
 
+/** Whether a re-read diff can keep the shown one (and its line selection): same snapshot and same hunk count, since
+ * the hunks also depend on the `filter` attribute, which can change while the blobs stay the same. */
+export function keepsShownDiff(shown: { hunks: Hunk[]; snapshot: string | null } | null, next: { hunks: Hunk[]; snapshot: string | null }) {
+  return !!shown?.snapshot && shown.snapshot === next.snapshot && shown.hunks.length === next.hunks.length;
+}
+
 /** The group whose diff to show after the index changed: the same one while it still lists the file, else the other. */
 export function diffGroupAfterChange(
   status: Record<StatusGroup, Array<{ path_bytes: number[] }>>,
