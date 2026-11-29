@@ -2921,19 +2921,16 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut grandchild)
             .unwrap();
+        let pid = grandchild.trim();
         kill_process_tree(&mut child);
         child.wait().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300)); // until init reaps it
         let alive = Command::new("kill")
-            .args(["-0", grandchild.trim()])
+            .args(["-0", pid])
             .stderr(Stdio::null())
             .status()
             .unwrap();
-        assert!(
-            !alive.success(),
-            "grandchild {} survived",
-            grandchild.trim()
-        );
+        assert!(!alive.success(), "grandchild {pid} survived");
     }
 
     #[cfg(windows)]

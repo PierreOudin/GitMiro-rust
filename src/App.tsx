@@ -763,9 +763,9 @@ function App() {
       if (requestId === statusRefreshRef.current) {
         setRepository((repo) => repo?.path === targetPath ? { ...repo, status } : repo);
         const shown = shownDiff();
-        const group = shown ? followFileDiff(status, shown) : null;
-        setActivity(`${done} ${noun} of ${current.path}${group && group !== shown?.group
-          ? `. No ${shown?.group} changes left; showing its ${group} changes` : ""}`);
+        const group = shown && followFileDiff(status, shown);
+        const moved = shown && group && group !== shown.group ? `. No ${shown.group} changes left; showing its ${group} changes` : "";
+        setActivity(`${done} ${noun} of ${current.path}${moved}`);
       }
     } catch (error) {
       if (requestId === statusRefreshRef.current) {
