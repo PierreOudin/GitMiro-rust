@@ -4,7 +4,7 @@ use crate::regression_tests::TempRepo;
 use crate::{
     DiffLine, FileDiff, FileDiffKind, Hunk, HunkSelection, LineKind, RepositoryStatus, StatusGroup,
     StatusKind, apply_selection, file_diff, git_command, has_filter_attribute, parse_hunks,
-    patch_path, repository_status, selection_patch, stage_status_path, unstage_status_path,
+    repository_status, selection_patch, stage_status_path, unstage_status_path,
 };
 use std::fs;
 
@@ -78,13 +78,20 @@ fn content_state(repo: &TempRepo, name: &str) -> (Vec<u8>, Option<Vec<u8>>) {
     (entries, fs::read(repo.path.join(name)).ok())
 }
 
-/// The caller compares `content_state` around the call.
-fn assert_refused(result: Result<RepositoryStatus, String>, message: &str) {
-    let error = result.err().expect("the action must be refused");
+/// Requires `action` to fail with `message` and to leave the index entries and worktree bytes of `name` unchanged.
+fn assert_refused(
+    repo: &TempRepo,
+    name: &str,
+    message: &str,
+    action: impl FnOnce() -> Result<RepositoryStatus, String>,
+) {
+    let before = content_state(repo, name);
+    let error = action().err().expect("the action must be refused");
     assert!(
         error.contains(message),
         "{error:?} does not contain {message:?}"
     );
+    assert_eq!(content_state(repo, name), before);
 }
 
 fn has(entries: &[crate::StatusEntry], name: &str, kind: StatusKind) -> bool {
@@ -152,9 +159,27 @@ fn parses_hunks_keeping_carriage_returns_markers_and_empty_context_lines() {
     assert_eq!(hunks[1].lines.len(), 2);
 
     // Counts that do not match, an empty line, or a second file (a type change) give no hunks.
-    assert!(parse_hunks("@@ -1,2 +1 @@\n-a\n+b\n").is_none());
-    assert!(parse_hunks("@@ -1 +1 @@\n-a\n\n+b\n").is_none());
-    assert!(parse_hunks("@@ -1 +0,0 @@\n-a\ndiff --git a/f b/f\nnew file mode 120000\n").is_none());
+    assert!(
+        parse_hunks(
+            "diff --git a/f b/f
+@@ -1,2 +1 @@\n-a\n+b\n"
+        )
+        .is_none()
+    );
+    assert!(
+        parse_hunks(
+            "diff --git a/f b/f
+@@ -1 +1 @@\n-a\n\n+b\n"
+        )
+        .is_none()
+    );
+    assert!(
+        parse_hunks(
+            "diff --git a/f b/f
+@@ -1 +0,0 @@\n-a\ndiff --git a/f b/f\nnew file mode 120000\n"
+        )
+        .is_none()
+    );
     assert_eq!(
         parse_hunks("diff --git a/f b/f\nold mode 100644\nnew mode 100755\n"),
         Some(vec![])
@@ -166,7 +191,6 @@ fn builds_stage_and_unstage_patches_with_shifted_starts() {
     let hunks = two_hunks();
     // Stage `+x` and all of the second hunk: `+y` is dropped, so the second hunk moves by one line, not two.
     let stage = selection_patch(
-        b"f",
         MODIFIED_HEADER,
         &hunks,
         &[lines(0, &[1]), lines(1, &[1, 2])],
@@ -180,7 +204,6 @@ fn builds_stage_and_unstage_patches_with_shifted_starts() {
     );
     // Unstage the same lines: `+y` stays in the index as context; the old side moves instead.
     let unstage = selection_patch(
-        b"f",
         MODIFIED_HEADER,
         &hunks,
         &[lines(0, &[1]), lines(1, &[1, 2])],
@@ -193,15 +216,13 @@ fn builds_stage_and_unstage_patches_with_shifted_starts() {
          @@ -11,3 +12,3 @@\n j\n-k\n+K\n l\n"
     );
     // A hunk left without a selected line is dropped, and does not shift the next one.
-    let second_only =
-        selection_patch(b"f", MODIFIED_HEADER, &hunks, &[lines(1, &[2])], false).unwrap();
+    let second_only = selection_patch(MODIFIED_HEADER, &hunks, &[lines(1, &[2])], false).unwrap();
     assert!(
         second_only.ends_with("@@ -10,3 +10,4 @@\n j\n k\n+K\n l\n"),
         "{second_only}"
     );
     // Repeated indices, in one entry or in two, emit each line once.
     let repeated = selection_patch(
-        b"f",
         MODIFIED_HEADER,
         &hunks,
         &[lines(1, &[2, 1, 2]), lines(0, &[1, 1]), lines(1, &[1])],
@@ -222,7 +243,7 @@ fn refuses_invalid_selections_and_unsafe_headers_without_building_a_patch() {
         vec![lines(u32::MAX, &[u32::MAX])],
     ] {
         assert_eq!(
-            selection_patch(b"f", MODIFIED_HEADER, &hunks, &selection, false),
+            selection_patch(MODIFIED_HEADER, &hunks, &selection, false),
             Err("Invalid selection".to_owned())
         );
     }
@@ -238,7 +259,7 @@ fn refuses_invalid_selections_and_unsafe_headers_without_building_a_patch() {
             "deleted file",
         ),
     ] {
-        let error = selection_patch(b"f", header, &hunks, &[lines(0, &[1])], false).unwrap_err();
+        let error = selection_patch(header, &hunks, &[lines(0, &[1])], false).unwrap_err();
         assert!(error.contains(message), "{error}");
     }
 }
@@ -257,14 +278,14 @@ fn builds_creation_patches_and_refuses_unstaging_all_of_a_new_file() {
         ],
     }];
     assert_eq!(
-        selection_patch(b"n", header, &hunks, &[lines(0, &[0, 2])], false).unwrap(),
+        selection_patch(header, &hunks, &[lines(0, &[0, 2])], false).unwrap(),
         "diff --git a/n b/n\nnew file mode 100755\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+u1\n+u3\n"
     );
     assert_eq!(
-        selection_patch(b"n", header, &hunks, &[lines(0, &[1])], true).unwrap(),
+        selection_patch(header, &hunks, &[lines(0, &[1])], true).unwrap(),
         "diff --git a/n b/n\n--- a/n\n+++ b/n\n@@ -1,2 +1,3 @@\n u1\n+u2\n u3\n"
     );
-    let error = selection_patch(b"n", header, &hunks, &[lines(0, &[0, 1, 2])], true).unwrap_err();
+    let error = selection_patch(header, &hunks, &[lines(0, &[0, 1, 2])], true).unwrap_err();
     assert!(error.contains("Unstage the whole file"), "{error}");
 }
 
@@ -280,34 +301,14 @@ fn refuses_a_line_after_an_unselected_end_of_file_change() {
         new_start: 1,
         lines: vec![removed, line(LineKind::Added, "c"), added],
     }];
-    let error =
-        selection_patch(b"f", MODIFIED_HEADER, &hunks, &[lines(0, &[2])], false).unwrap_err();
+    let error = selection_patch(MODIFIED_HEADER, &hunks, &[lines(0, &[2])], false).unwrap_err();
     assert!(error.contains("end-of-file"), "{error}");
-    assert!(
-        selection_patch(
-            b"f",
-            MODIFIED_HEADER,
-            &hunks,
-            &[lines(0, &[0, 1, 2])],
-            false
-        )
-        .is_ok()
-    );
+    assert!(selection_patch(MODIFIED_HEADER, &hunks, &[lines(0, &[0, 1, 2])], false).is_ok());
     // Unstaging `+d` alone drops `-c` and keeps `+c` as context: the index keeps "c\n", nothing is glued.
     assert_eq!(
-        selection_patch(b"f", MODIFIED_HEADER, &hunks, &[lines(0, &[2])], true).unwrap(),
+        selection_patch(MODIFIED_HEADER, &hunks, &[lines(0, &[2])], true).unwrap(),
         "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1 +1,2 @@\n c\n+d\n\\ No newline at end of file\n"
     );
-}
-
-#[test]
-fn quotes_patch_paths_like_git() {
-    assert_eq!(patch_path("a/", b"a b.txt"), "a/a b.txt");
-    assert_eq!(
-        patch_path("b/", "q\"b\\s\t\u{1}é x".as_bytes()),
-        "\"b/q\\\"b\\\\s\\t\\001\\303\\251 x\""
-    );
-    assert_eq!(patch_path("a/", b"\xff\x7f"), "\"a/\\377\\177\"");
 }
 
 // --- Git repositories ---
@@ -509,10 +510,9 @@ fn unstages_part_of_a_new_file_without_a_head_and_refuses_all_of_it() {
     repo.write("new.txt", "u1\nu2\nu3\n");
     repo.git(&["add", "new.txt"]);
     let shown = diff(&repo, "new.txt", STAGED);
-    let before = content_state(&repo, "new.txt");
-    let result = apply(&repo, "new.txt", STAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "Unstage the whole file");
-    assert_eq!(content_state(&repo, "new.txt"), before);
+    assert_refused(&repo, "new.txt", "Unstage the whole file", || {
+        apply(&repo, "new.txt", STAGED, &shown, vec![whole(&shown, 0)])
+    });
 
     apply(&repo, "new.txt", STAGED, &shown, vec![lines(0, &[1])]).unwrap();
     assert_eq!(index(&repo, "new.txt"), b"u1\nu3\n");
@@ -526,7 +526,6 @@ fn refuses_a_stale_snapshot_an_invalid_selection_and_a_locked_index_without_chan
     repo.commit_file("file.txt", &base, "base");
     repo.write("file.txt", &base.replace("l5\n", "L5\n"));
     let shown = diff(&repo, "file.txt", UNSTAGED);
-    let before = content_state(&repo, "file.txt");
 
     for selection in [
         vec![],
@@ -535,30 +534,34 @@ fn refuses_a_stale_snapshot_an_invalid_selection_and_a_locked_index_without_chan
         vec![lines(0, &[99])],
         vec![lines(0, &[0])], // context
     ] {
-        let result = apply(&repo, "file.txt", UNSTAGED, &shown, selection);
-        assert_refused(result, "Invalid selection");
-        assert_eq!(content_state(&repo, "file.txt"), before);
+        assert_refused(&repo, "file.txt", "Invalid selection", || {
+            apply(&repo, "file.txt", UNSTAGED, &shown, selection)
+        });
     }
-    let result = apply(&repo, "file.txt", STAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "no longer in this change list");
+    assert_refused(&repo, "file.txt", "no longer in this change list", || {
+        apply(&repo, "file.txt", STAGED, &shown, vec![whole(&shown, 0)])
+    });
 
     // The index is locked by another Git: the apply fails and nothing is staged (E10).
     let lock = repo.path.join(".git/index.lock");
     fs::write(&lock, "").unwrap();
-    let result = apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]);
-    fs::remove_file(&lock).unwrap();
-    assert_refused(result, "index.lock");
-    assert_eq!(content_state(&repo, "file.txt"), before);
+    assert_refused(&repo, "file.txt", "index.lock", || {
+        let result = apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]);
+        fs::remove_file(&lock).unwrap();
+        result
+    });
 
     // The worktree changed after the diff was shown.
     repo.write(
         "file.txt",
         &base.replace("l5\n", "L5\n").replace("l9\n", "L9\n"),
     );
-    let before = content_state(&repo, "file.txt");
-    let result = apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "changed since its diff was shown");
-    assert_eq!(content_state(&repo, "file.txt"), before);
+    assert_refused(
+        &repo,
+        "file.txt",
+        "changed since its diff was shown",
+        || apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]),
+    );
 
     // The index changed after the diff was shown (another tool wrote a blob).
     let shown = diff(&repo, "file.txt", UNSTAGED);
@@ -569,10 +572,12 @@ fn refuses_a_stale_snapshot_an_invalid_selection_and_a_locked_index_without_chan
         "--cacheinfo",
         &format!("100644,{},file.txt", blob.trim()),
     ]);
-    let before = content_state(&repo, "file.txt");
-    let result = apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "changed since its diff was shown");
-    assert_eq!(content_state(&repo, "file.txt"), before);
+    assert_refused(
+        &repo,
+        "file.txt",
+        "changed since its diff was shown",
+        || apply(&repo, "file.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]),
+    );
 }
 
 #[test]
@@ -591,20 +596,18 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
     let shown = diff(&repo, "binary.dat", UNSTAGED);
     assert!(matches!(shown.kind, FileDiffKind::Binary));
     assert!(shown.snapshot.is_none() && shown.hunks.is_empty());
-    let before = content_state(&repo, "binary.dat");
-    let result = apply_selection(&repo.path, b"binary.dat", UNSTAGED, "", &[lines(0, &[0])]);
-    assert_refused(result, "whole file");
-    assert_eq!(content_state(&repo, "binary.dat"), before);
+    assert_refused(&repo, "binary.dat", "whole file", || {
+        apply_selection(&repo.path, b"binary.dat", UNSTAGED, "", &[lines(0, &[0])])
+    });
 
     // Text that is not UTF-8 (Latin-1): Git prints a text diff, GitMiro classifies it as binary.
     fs::write(repo.path.join("latin1.txt"), b"caf\xe9\n").unwrap();
     repo.git(&["add", "latin1.txt"]);
     let shown = diff(&repo, "latin1.txt", STAGED);
     assert!(matches!(shown.kind, FileDiffKind::Binary));
-    let before = content_state(&repo, "latin1.txt");
-    let result = apply_selection(&repo.path, b"latin1.txt", STAGED, "", &[lines(0, &[0])]);
-    assert_refused(result, "whole file");
-    assert_eq!(content_state(&repo, "latin1.txt"), before);
+    assert_refused(&repo, "latin1.txt", "whole file", || {
+        apply_selection(&repo.path, b"latin1.txt", STAGED, "", &[lines(0, &[0])])
+    });
 
     // Gitlink: classified as a submodule by its mode, not shown as text (pre-existing bug fixed by GM-73).
     repo.git(&[
@@ -622,10 +625,9 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
             .unwrap()
             .contains("Subproject commit")
     );
-    let before = content_state(&repo, "sub");
-    let result = apply(&repo, "sub", STAGED, &shown, vec![lines(0, &[0])]);
-    assert_refused(result, "whole file");
-    assert_eq!(content_state(&repo, "sub"), before);
+    assert_refused(&repo, "sub", "whole file", || {
+        apply(&repo, "sub", STAGED, &shown, vec![lines(0, &[0])])
+    });
 
     // Symlink (staged through the index so that the test needs no symlink privilege on Windows).
     fs::write(repo.path.join("target-blob"), "target").unwrap();
@@ -639,41 +641,37 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
     ]);
     let shown = diff(&repo, "link", STAGED);
     assert!(matches!(shown.kind, FileDiffKind::Text));
-    let before = content_state(&repo, "link");
-    let result = apply(&repo, "link", STAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "symbolic links");
-    assert_eq!(content_state(&repo, "link"), before);
+    assert_refused(&repo, "link", "symbolic links", || {
+        apply(&repo, "link", STAGED, &shown, vec![whole(&shown, 0)])
+    });
 
     // Filter attribute: refused whatever the filter does to the diff.
     assert!(has_filter_attribute(&repo.path, b"lfs.txt").unwrap());
     assert!(!has_filter_attribute(&repo.path, b"deleted.txt").unwrap());
     repo.write("lfs.txt", "large\n");
-    let before = content_state(&repo, "lfs.txt");
     let shown = diff(&repo, "lfs.txt", UNSTAGED);
-    let result = apply(&repo, "lfs.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "filter attribute");
-    assert_eq!(content_state(&repo, "lfs.txt"), before);
+    assert_refused(&repo, "lfs.txt", "filter attribute", || {
+        apply(&repo, "lfs.txt", UNSTAGED, &shown, vec![whole(&shown, 0)])
+    });
 
     // Deleted in the worktree, and deleted in the index.
     fs::remove_file(repo.path.join("deleted.txt")).unwrap();
     let shown = diff(&repo, "deleted.txt", UNSTAGED);
     assert_eq!(shown.hunks.len(), 1);
-    let before = content_state(&repo, "deleted.txt");
-    let result = apply(&repo, "deleted.txt", UNSTAGED, &shown, vec![lines(0, &[0])]);
-    assert_refused(result, "deleted file");
-    assert_eq!(content_state(&repo, "deleted.txt"), before);
+    assert_refused(&repo, "deleted.txt", "deleted file", || {
+        apply(&repo, "deleted.txt", UNSTAGED, &shown, vec![lines(0, &[0])])
+    });
     repo.git(&["rm", "--cached", "--quiet", "removed.txt"]);
     let shown = diff(&repo, "removed.txt", STAGED);
-    let before = content_state(&repo, "removed.txt");
-    let result = apply(&repo, "removed.txt", STAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "deleted file");
-    assert_eq!(content_state(&repo, "removed.txt"), before);
+    assert_refused(&repo, "removed.txt", "deleted file", || {
+        apply(&repo, "removed.txt", STAGED, &shown, vec![whole(&shown, 0)])
+    });
 
     // A diff over the output cap is refused like `get_file_diff`.
     fs::write(repo.path.join("large.txt"), "x\n".repeat(300 * 1024)).unwrap();
-    let result = apply_selection(&repo.path, b"large.txt", UNSTAGED, "", &[lines(0, &[0])]);
-    assert!(result.is_err());
-    assert_eq!(content_state(&repo, "large.txt").0, b"");
+    assert_refused(&repo, "large.txt", "output exceeded", || {
+        apply_selection(&repo.path, b"large.txt", UNSTAGED, "", &[lines(0, &[0])])
+    });
 
     // Conflict, in a repository of its own.
     let repo = TempRepo::new();
@@ -691,10 +689,9 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
     assert!(!merge.status.success());
     let shown = diff(&repo, "conflict.txt", UNSTAGED);
     assert!(matches!(shown.kind, FileDiffKind::Conflict));
-    let before = content_state(&repo, "conflict.txt");
-    let result = apply_selection(&repo.path, b"conflict.txt", UNSTAGED, "", &[lines(0, &[0])]);
-    assert_refused(result, "Resolve the conflict");
-    assert_eq!(content_state(&repo, "conflict.txt"), before);
+    assert_refused(&repo, "conflict.txt", "Resolve the conflict", || {
+        apply_selection(&repo.path, b"conflict.txt", UNSTAGED, "", &[lines(0, &[0])])
+    });
 }
 
 #[test]
@@ -783,10 +780,9 @@ fn reports_a_real_rename_with_unicode_and_spaces_and_stages_its_new_side_by_hunk
 
     // Old side of the rename: whole-file only.
     let shown = diff(&repo, old, STAGED);
-    let before = content_state(&repo, old);
-    let result = apply(&repo, old, STAGED, &shown, vec![whole(&shown, 0)]);
-    assert_refused(result, "deleted file");
-    assert_eq!(content_state(&repo, old), before);
+    assert_refused(&repo, old, "deleted file", || {
+        apply(&repo, old, STAGED, &shown, vec![whole(&shown, 0)])
+    });
 
     // New side: unstage one line, then stage a worktree hunk on that Unicode path.
     let shown = diff(&repo, new, STAGED);
@@ -817,14 +813,15 @@ fn offers_no_hunks_for_a_type_change_from_an_empty_file() {
     let shown = diff(&repo, "empty", STAGED);
     assert!(matches!(shown.kind, FileDiffKind::Text));
     assert!(shown.hunks.is_empty(), "{:?}", shown.patch);
-    let result = apply_selection(
-        &repo.path,
-        b"empty",
-        STAGED,
-        shown.snapshot.as_deref().unwrap(),
-        &[lines(0, &[0])],
-    );
-    assert_refused(result, "Invalid selection");
+    assert_refused(&repo, "empty", "Invalid selection", || {
+        apply_selection(
+            &repo.path,
+            b"empty",
+            STAGED,
+            shown.snapshot.as_deref().unwrap(),
+            &[lines(0, &[0])],
+        )
+    });
 
     // Empty file -> gitlink: classified as a submodule although the first header is a regular file's.
     repo.git(&[

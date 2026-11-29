@@ -1017,9 +1017,6 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
 
 /// The part of a one-file diff before its first hunk.
 fn diff_header(patch: &str) -> &str {
-    if patch.starts_with("@@ ") {
-        return "";
-    }
     patch
         .find("\n@@ ")
         .map_or(patch, |newline| &patch[..=newline])
@@ -1107,44 +1104,11 @@ fn parse_hunks(patch: &str) -> Option<Vec<Hunk>> {
     (remaining == (0, 0)).then_some(hunks)
 }
 
-/// `prefix` + `path` as Git writes it in a patch header: C-quoted with octal escapes when it holds a quote, a
-/// backslash, a control or a non-ASCII byte.
-fn patch_path(prefix: &str, path: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let name = [prefix.as_bytes(), path].concat();
-    if !name
-        .iter()
-        .any(|byte| *byte < 0x20 || *byte >= 0x7f || matches!(byte, b'"' | b'\\'))
-    {
-        return String::from_utf8(name).expect("ASCII");
-    }
-    let mut quoted = String::from("\"");
-    for byte in name {
-        match byte {
-            0x07 => quoted.push_str("\\a"),
-            0x08 => quoted.push_str("\\b"),
-            b'\t' => quoted.push_str("\\t"),
-            b'\n' => quoted.push_str("\\n"),
-            0x0b => quoted.push_str("\\v"),
-            0x0c => quoted.push_str("\\f"),
-            b'\r' => quoted.push_str("\\r"),
-            b'"' => quoted.push_str("\\\""),
-            b'\\' => quoted.push_str("\\\\"),
-            0x20..=0x7e => quoted.push(byte as char),
-            _ => write!(quoted, "\\{byte:03o}").unwrap(),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
 /// The patch that `git apply --cached` (stage) or `git apply --cached -R` (unstage) applies for the selected lines
 /// of `hunks`, the diff under `header` (GM-60 section 5, step 4). Selected lines stay changes; an unselected removed
 /// line (stage) or added line (unstage) becomes context, the other unselected ones are dropped. Repeated indices
 /// have no effect: the lines are walked in order.
 fn selection_patch(
-    path_bytes: &[u8],
     header: &str,
     hunks: &[Hunk],
     selection: &[HunkSelection],
@@ -1155,10 +1119,10 @@ fn selection_patch(
     let invalid = || "Invalid selection".to_owned();
     let mut selected: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for choice in selection {
-        let index = usize::try_from(choice.hunk).map_err(|_| invalid())?;
+        let index = choice.hunk as usize;
         let hunk = hunks.get(index).ok_or_else(invalid)?;
         for line in &choice.lines {
-            let line = usize::try_from(*line).map_err(|_| invalid())?;
+            let line = *line as usize;
             if hunk
                 .lines
                 .get(line)
@@ -1187,34 +1151,33 @@ fn selection_patch(
     let new_file_mode = header
         .lines()
         .find_map(|line| line.strip_prefix("new file mode "));
-    let every_added_line_selected = || {
-        hunks.iter().enumerate().all(|(index, hunk)| {
-            hunk.lines.iter().enumerate().all(|(line, diff_line)| {
-                diff_line.kind != LineKind::Added
-                    || selected
-                        .get(&index)
-                        .is_some_and(|lines| lines.contains(&line))
-            })
-        })
-    };
     // Reverse-applying all of a creation patch leaves an empty blob in the index, not a removal.
-    if unstage && new_file_mode.is_some() && every_added_line_selected() {
+    // A new file only has added lines, and every selected index is one of them.
+    if unstage
+        && new_file_mode.is_some()
+        && selected.values().map(BTreeSet::len).sum::<usize>()
+            == hunks.iter().map(|hunk| hunk.lines.len()).sum::<usize>()
+    {
         return Err("Unstage the whole file to remove a new file from the index".to_owned());
     }
 
-    let old_name = patch_path("a/", path_bytes);
-    let new_name = patch_path("b/", path_bytes);
-    // Git ends a name holding a space with a tab, so that `git apply` finds where the name stops.
-    let tab = if path_bytes.contains(&b' ') { "\t" } else { "" };
-    let mut patch = format!("diff --git {old_name} {new_name}\n");
+    // Git already quoted the names (`core.quotePath` is pinned) and ended one holding a space with a tab.
+    let first_line = header.lines().next().ok_or_else(invalid)?;
+    let new_name = header
+        .lines()
+        .find_map(|line| line.strip_prefix("+++ "))
+        .ok_or_else(invalid)?;
+    let mut patch = format!("{first_line}\n");
     match new_file_mode.filter(|_| !unstage) {
-        Some(mode) => writeln!(
+        Some(mode) => writeln!(patch, "new file mode {mode}\n--- /dev/null\n+++ {new_name}"),
+        // The old name is the new one with the `a/` prefix (after the quote when Git quoted it).
+        None => writeln!(
             patch,
-            "new file mode {mode}\n--- /dev/null\n+++ {new_name}{tab}"
-        )
-        .unwrap(),
-        None => writeln!(patch, "--- {old_name}{tab}\n+++ {new_name}{tab}").unwrap(),
+            "--- {}\n+++ {new_name}",
+            new_name.replacen("b/", "a/", 1)
+        ),
     }
+    .unwrap();
     // Line-count delta of the hunks emitted so far: the side Git does not match against moves by it.
     let mut delta = 0_i64;
     for (index, hunk) in hunks.iter().enumerate() {
@@ -1246,23 +1209,18 @@ fn selection_patch(
                 body.push_str("\\ No newline at end of file\n");
             }
         }
-        // A count of 0 puts the start on the line before the hunk.
-        let position = |start: u32, count: usize| i64::from(start) + i64::from(count == 0);
+        // A count of 0 puts the start on the line before the hunk. The index side keeps its lines, so its emitted
+        // count is the original one.
+        let position = |start: u32, count: u32| i64::from(start) + i64::from(count == 0);
         let start = |position: i64, count: u32| position - i64::from(count == 0);
-        let side_count = |excluded| {
-            hunk.lines
-                .iter()
-                .filter(|line| line.kind != excluded)
-                .count()
-        };
         let (old_start, new_start) = if unstage {
-            let new_position = position(hunk.new_start, side_count(LineKind::Removed));
+            let new_position = position(hunk.new_start, new_count);
             (
                 start(new_position - delta, old_count),
                 i64::from(hunk.new_start),
             )
         } else {
-            let old_position = position(hunk.old_start, side_count(LineKind::Added));
+            let old_position = position(hunk.old_start, old_count);
             (
                 i64::from(hunk.old_start),
                 start(old_position + delta, new_count),
@@ -1322,7 +1280,7 @@ fn apply_selection(
         return Err("The file changed since its diff was shown; review it again".to_owned());
     }
     let unstage = group == StatusGroup::Staged;
-    let patch = selection_patch(path_bytes, snapshot, &diff.hunks, selection, unstage)?;
+    let patch = selection_patch(snapshot, &diff.hunks, selection, unstage)?;
     if has_filter_attribute(path, path_bytes)? {
         return Err(
             "Files with a filter attribute (such as Git LFS) can only be staged or unstaged as a whole file"
