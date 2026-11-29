@@ -1292,7 +1292,7 @@ fn apply_selection(
         return Err("The file changed since its diff was shown; review it again".to_owned());
     }
     // Before the patch: `file_diff` withholds a filtered file's hunks, so any index would read as invalid.
-    if has_filter_attribute(path, path_bytes)? {
+    if diff.hunks.is_empty() && has_filter_attribute(path, path_bytes)? {
         return Err(
             "Files with a filter attribute (such as Git LFS) can only be staged or unstaged as a whole file"
                 .to_owned(),

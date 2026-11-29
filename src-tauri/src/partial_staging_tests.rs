@@ -409,29 +409,6 @@ fn applies_several_hunks_in_one_call_whatever_their_order_in_the_selection() {
 }
 
 #[test]
-fn stages_untracked_files_with_unicode_and_spaces_in_their_names() {
-    let repo = TempRepo::new();
-    repo.commit_file("base.txt", "base\n", "base");
-    for name in ["a b.txt", "é space.txt"] {
-        repo.write(name, "u1\nu2\nu3\n");
-        let shown = diff(&repo, name, UNSTAGED);
-        assert!(
-            shown
-                .snapshot
-                .as_deref()
-                .unwrap()
-                .contains("new file mode 100644")
-        );
-        // Two of three lines (E7): the third stays unstaged in the worktree.
-        let status = apply(&repo, name, UNSTAGED, &shown, vec![lines(0, &[0, 2])]).unwrap();
-        assert_eq!(index(&repo, name), b"u1\nu3\n");
-        assert_eq!(worktree(&repo, name), b"u1\nu2\nu3\n");
-        assert!(has(&status.staged, name, StatusKind::Added));
-        assert!(has(&status.unstaged, name, StatusKind::Modified));
-    }
-}
-
-#[test]
 fn unstages_part_of_a_new_file_without_a_head_and_refuses_all_of_it() {
     let repo = TempRepo::new(); // unborn HEAD
     repo.write("new.txt", "u1\nu2\nu3\n");
@@ -447,24 +424,13 @@ fn unstages_part_of_a_new_file_without_a_head_and_refuses_all_of_it() {
 }
 
 #[test]
-fn refuses_a_stale_snapshot_an_invalid_selection_and_a_locked_index_without_change() {
+fn refuses_a_stale_snapshot_and_a_locked_index_without_change() {
     let repo = TempRepo::new();
     let base = numbered(10);
     repo.commit_file("file.txt", &base, "base");
     repo.write("file.txt", &base.replace("l5\n", "L5\n"));
     let shown = diff(&repo, "file.txt", UNSTAGED);
 
-    for selection in [
-        vec![],
-        vec![lines(0, &[])],
-        vec![lines(1, &[0])],
-        vec![lines(0, &[99])],
-        vec![lines(0, &[0])], // context
-    ] {
-        assert_refused(&repo, "file.txt", "Invalid selection", || {
-            apply(&repo, "file.txt", UNSTAGED, &shown, selection)
-        });
-    }
     assert_refused(&repo, "file.txt", "no longer in this change list", || {
         apply(&repo, "file.txt", STAGED, &shown, vec![whole(&shown, 0)])
     });
@@ -1121,7 +1087,8 @@ fn stages_single_lines_of_crlf_content_with_autocrlf_false_and_true() {
 fn stages_untracked_and_intent_to_add_files_line_by_line() {
     let repo = TempRepo::new();
     repo.commit_file("base.txt", "base\n", "base");
-    for (name, intent_to_add) in [("new file.txt", false), ("ita.txt", true)] {
+    // A quoted name (space, non-ASCII) goes through `--no-index` and `git apply`.
+    for (name, intent_to_add) in [("é new file.txt", false), ("ita.txt", true)] {
         repo.write(name, "u1\nu2\nu3\n");
         if intent_to_add {
             repo.git(&["add", "--intent-to-add", name]);

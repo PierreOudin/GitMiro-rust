@@ -162,7 +162,7 @@ function DiffHunks({ hunks, group, keys, busy, blocker, unstagesAll, onToggle, o
   const selection = toSelection(keys);
   const allSelected = keys.size > 0 && unstagesAll(selection);
   // A staged new file is diffed against /dev/null: always one hunk.
-  const wholeFileOnly = allSelected || unstagesAll(wholeHunk(hunks, 0));
+  const wholeFileOnly = unstagesAll(wholeHunk(hunks, 0));
   return (
     <>
       {blocker ? <p className="muted diff-note" role="status">{blocker}</p> : (
@@ -714,7 +714,7 @@ function App() {
     invoke<FileDiff>("get_file_diff", { path: repository.path, pathBytes: current.pathBytes, group: current.group })
       .then((diff) => {
         if (requestId !== diffRequestRef.current) return;
-        setFileDiff((shown) => shown && shown.kind === diff.kind && shown.snapshot === diff.snapshot ? shown : diff);
+        setFileDiff((shown) => shown?.snapshot && shown.snapshot === diff.snapshot ? shown : diff);
         setDiffError(null);
         setDiffLoading(false);
       })

@@ -73,7 +73,8 @@ Parsing rules:
   (E16), so a gitlink is reported as `Text` today. GM-73 fixes it with the mode check. A symlink keeps the `Text`
   kind (its target is readable) but gets no hunks, so the page offers no selection on it.
 - The page enables selection when `kind` is `Text` and there are hunks; every other refusal comes from the action
-  (section 6), so displaying a diff costs no extra Git call.
+  (section 6). The only extra Git call on display is one `git check-attr` when a diff has hunks: a file with a
+  `filter` attribute gets none (GM-75 review).
 
 Pinned diff command (stable output whatever the repository or user config):
 

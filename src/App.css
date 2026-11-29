@@ -560,11 +560,6 @@
   cursor: default;
 }
 
-.file-diff-header summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .file-diff-header pre {
   overflow: auto;
   margin: 6px 0 0;
@@ -613,11 +608,6 @@
   height: 13px;
   margin: 3px 0 0 8px;
   accent-color: var(--accent);
-}
-
-.diff-line input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .diff-number {
@@ -748,7 +738,9 @@
   background: var(--surface-hover);
 }
 
-.status-action:focus-visible {
+.status-action:focus-visible,
+.file-diff-header summary:focus-visible,
+.diff-line input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
