@@ -1002,13 +1002,19 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
     // By mode, not by text: `--submodule=short` prints a gitlink as a `Subproject commit <id>` text line. The whole
     // patch is scanned, since a type change prints a second file header after the first one's hunks; hunk lines
     // start with ' ', '+' or '-', so they never look like a mode line. A symlink stays `Text` (its target is
-    // readable) but gets no hunks: it can only be staged as a whole file.
+    // readable) but gets no hunks: it can only be staged as a whole file. So does a file with a `filter` attribute
+    // (Git LFS, clean/smudge), whose diff shows the cleaned form; checked only when there are hunks to withhold.
     let (kind, hunks) = if header_modes(&patch).any(|mode| mode == "160000") {
         (FileDiffKind::Submodule, Vec::new())
     } else if header_modes(&patch).any(|mode| mode == "120000") {
         (FileDiffKind::Text, Vec::new())
     } else {
-        (FileDiffKind::Text, parse_hunks(&patch).unwrap_or_default())
+        let hunks = parse_hunks(&patch).unwrap_or_default();
+        let filtered = !hunks.is_empty() && has_filter_attribute(path, path_bytes)?;
+        (
+            FileDiffKind::Text,
+            if filtered { Vec::new() } else { hunks },
+        )
     };
     Ok(FileDiff {
         kind,
@@ -1285,14 +1291,15 @@ fn apply_selection(
     if diff.snapshot.as_deref() != Some(snapshot) {
         return Err("The file changed since its diff was shown; review it again".to_owned());
     }
-    let unstage = group == StatusGroup::Staged;
-    let patch = selection_patch(snapshot, &diff.hunks, selection, unstage)?;
+    // Before the patch: `file_diff` withholds a filtered file's hunks, so any index would read as invalid.
     if has_filter_attribute(path, path_bytes)? {
         return Err(
             "Files with a filter attribute (such as Git LFS) can only be staged or unstaged as a whole file"
                 .to_owned(),
         );
     }
+    let unstage = group == StatusGroup::Staged;
+    let patch = selection_patch(snapshot, &diff.hunks, selection, unstage)?;
     // A repository's `apply.whitespace=error` would reject the patch, and `fix` would rewrite the staged bytes.
     let mut args = vec![
         "-c",

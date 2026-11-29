@@ -574,13 +574,14 @@ fn refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_with
         apply(&repo, "link", STAGED, &shown, vec![lines(0, &[0])])
     });
 
-    // Filter attribute: refused whatever the filter does to the diff.
+    // Filter attribute: no hunks offered, and refused whatever the filter does to the diff.
     assert!(has_filter_attribute(&repo.path, b"lfs.txt").unwrap());
     assert!(!has_filter_attribute(&repo.path, b"deleted.txt").unwrap());
     repo.write("lfs.txt", "large\n");
     let shown = diff(&repo, "lfs.txt", UNSTAGED);
+    assert!(matches!(shown.kind, FileDiffKind::Text) && shown.hunks.is_empty());
     assert_refused(&repo, "lfs.txt", "filter attribute", || {
-        apply(&repo, "lfs.txt", UNSTAGED, &shown, vec![whole(&shown, 0)])
+        apply(&repo, "lfs.txt", UNSTAGED, &shown, vec![lines(0, &[0])])
     });
 
     // Deleted in the worktree, and deleted in the index.
