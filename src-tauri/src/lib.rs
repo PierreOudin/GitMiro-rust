@@ -182,6 +182,42 @@ struct FileDiff {
     patch: Option<String>,
     current: Option<ConflictVersion>,
     incoming: Option<ConflictVersion>,
+    /// The diff header up to the first `@@` (full blob ids and modes); `apply_diff_selection` refuses a selection made
+    /// on another one. `None` for binary and conflict diffs.
+    snapshot: Option<String>,
+    /// Only for `Text` diffs; empty when Git printed something the parser does not take (a type change).
+    hunks: Vec<Hunk>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Hunk {
+    old_start: u32,
+    new_start: u32,
+    lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct DiffLine {
+    kind: LineKind,
+    /// The line without its prefix and its `\n`; a `\r` stays, as the blob holds it.
+    text: String,
+    /// Followed by `\ No newline at end of file`.
+    no_newline: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum LineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// Lines picked in one hunk, by position in `Hunk.lines`; a whole hunk is all its added and removed lines.
+#[derive(Deserialize)]
+struct HunkSelection {
+    hunk: u32,
+    lines: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -264,8 +300,9 @@ impl Default for Collect<'_> {
 fn kill_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
+        // "--" first: procps-ng 4.0.4 (Ubuntu 24.04) reads "-1234" as "-1", which kills every process of the user.
         let _ = Command::new("kill")
-            .args(["-9", &format!("-{}", child.id())])
+            .args(["-9", "--", &format!("-{}", child.id())])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -893,10 +930,23 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
             patch: None,
             current: Some(current),
             incoming: Some(incoming),
+            snapshot: None,
+            hunks: Vec::new(),
         });
     }
+    // Untracked and intent-to-add files (`git add -N`, status `.A`) are both diffed as new files.
     let untracked = group == StatusGroup::Unstaged && entry.kind == StatusKind::Added;
-    let mut args = vec!["--literal-pathspecs", "diff"];
+    // Pinned so that the same blobs always give the same hunks, whatever the repository or user config: the page
+    // displays this diff and `apply_selection` re-runs it, so line indices mean the same lines (GM-60 section 4).
+    let mut args = vec![
+        "-c",
+        "diff.suppressBlankEmpty=false",
+        // Raw non-UTF-8 path bytes in the header would make the diff look binary.
+        "-c",
+        "core.quotePath=true",
+        "--literal-pathspecs",
+        "diff",
+    ];
     if untracked {
         args.push("--no-index");
     } else if group == StatusGroup::Staged {
@@ -909,10 +959,18 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         "--no-relative",
         "--no-renames",
         "--submodule=short",
+        "--full-index",
         "--unified=3",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "--indent-heuristic",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "--",
     ]);
     let mut command = git_in(path, &args);
+    // `GIT_DIFF_OPTS=-u<n>` would override `--unified=3`.
+    command.env_remove("GIT_DIFF_OPTS");
     if untracked {
         command.arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
     }
@@ -931,20 +989,341 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         line.starts_with(b"Binary files ") && line.ends_with(b" differ")
     });
-    let patch = String::from_utf8(output.stdout).ok().filter(|_| !is_binary);
-    let kind = match &patch {
-        None => FileDiffKind::Binary,
-        Some(patch) if patch.lines().any(|line| line.starts_with("Submodule ")) => {
-            FileDiffKind::Submodule
-        }
-        Some(_) => FileDiffKind::Text,
+    let Some(patch) = String::from_utf8(output.stdout).ok().filter(|_| !is_binary) else {
+        return Ok(FileDiff {
+            kind: FileDiffKind::Binary,
+            patch: None,
+            current: None,
+            incoming: None,
+            snapshot: None,
+            hunks: Vec::new(),
+        });
+    };
+    let snapshot = diff_header(&patch).to_owned();
+    // By mode, not by text: `--submodule=short` prints a gitlink as a `Subproject commit <id>` text line. The whole
+    // patch is scanned, since a type change prints a second file header after the first one's hunks; hunk lines
+    // start with ' ', '+' or '-', so they never look like a mode line. A symlink stays `Text` (its target is
+    // readable) but gets no hunks: it can only be staged as a whole file. So does a file with a `filter` attribute
+    // (Git LFS, clean/smudge), whose diff shows the cleaned form; checked only when there are hunks to withhold.
+    let (kind, hunks) = if header_modes(&patch).any(|mode| mode == "160000") {
+        (FileDiffKind::Submodule, Vec::new())
+    } else if header_modes(&patch).any(|mode| mode == "120000") {
+        (FileDiffKind::Text, Vec::new())
+    } else {
+        let hunks = parse_hunks(&patch).unwrap_or_default();
+        // An attribute lookup that fails withholds the hunks too: the diff still shows, line actions are refused.
+        let filtered = !hunks.is_empty() && has_filter_attribute(path, path_bytes).unwrap_or(true);
+        (
+            FileDiffKind::Text,
+            if filtered { Vec::new() } else { hunks },
+        )
     };
     Ok(FileDiff {
         kind,
-        patch,
+        patch: Some(patch),
         current: None,
         incoming: None,
+        snapshot: Some(snapshot),
+        hunks,
     })
+}
+
+/// The part of a one-file diff before its first hunk.
+fn diff_header(patch: &str) -> &str {
+    patch
+        .find("\n@@ ")
+        .map_or(patch, |newline| &patch[..=newline])
+}
+
+/// Every file mode a diff header names (`old mode`, `new file mode`, `index <a>..<b> <mode>`...).
+fn header_modes(header: &str) -> impl Iterator<Item = &str> {
+    header.lines().filter_map(|line| {
+        [
+            "old mode ",
+            "new mode ",
+            "new file mode ",
+            "deleted file mode ",
+        ]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        .or_else(|| line.strip_prefix("index ")?.split(' ').nth(1))
+    })
+}
+
+/// The hunks of a one-file diff, or `None` when it is not exactly one file's hunks with matching line counts.
+fn parse_hunks(patch: &str) -> Option<Vec<Hunk>> {
+    let header = diff_header(patch);
+    // A type change from an empty file: the deletion has no hunk, so the header holds both files' headers.
+    if header
+        .lines()
+        .filter(|line| line.starts_with("diff --git "))
+        .count()
+        > 1
+    {
+        return None;
+    }
+    let body = &patch[header.len()..];
+    let mut hunks: Vec<Hunk> = Vec::new();
+    if body.is_empty() {
+        return Some(hunks);
+    }
+    // Split on '\n' only: `str::lines` would drop the '\r' a CRLF blob keeps.
+    let mut remaining = (0_u32, 0_u32);
+    for line in body.strip_suffix('\n')?.split('\n') {
+        if let Some(ranges) = line.strip_prefix("@@ ") {
+            if remaining != (0, 0) {
+                return None;
+            }
+            let (old, new) = ranges.split_once(" @@")?.0.split_once(' ')?;
+            let range = |range: &str| -> Option<(u32, u32)> {
+                match range.split_once(',') {
+                    Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+                    None => Some((range.parse().ok()?, 1)),
+                }
+            };
+            let (old_start, old_count) = range(old.strip_prefix('-')?)?;
+            let (new_start, new_count) = range(new.strip_prefix('+')?)?;
+            remaining = (old_count, new_count);
+            hunks.push(Hunk {
+                old_start,
+                new_start,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        let hunk = hunks.last_mut()?;
+        let kind = match line.as_bytes().first() {
+            Some(b' ') => LineKind::Context,
+            Some(b'+') => LineKind::Added,
+            Some(b'-') => LineKind::Removed,
+            Some(b'\\') => {
+                hunk.lines.last_mut()?.no_newline = true;
+                continue;
+            }
+            _ => return None,
+        };
+        if kind != LineKind::Added {
+            remaining.0 = remaining.0.checked_sub(1)?;
+        }
+        if kind != LineKind::Removed {
+            remaining.1 = remaining.1.checked_sub(1)?;
+        }
+        hunk.lines.push(DiffLine {
+            kind,
+            text: line[1..].to_owned(),
+            no_newline: false,
+        });
+    }
+    (remaining == (0, 0)).then_some(hunks)
+}
+
+/// The patch that `git apply --cached` (stage) or `git apply --cached -R` (unstage) applies for the selected lines
+/// of `hunks`, the diff under `header` (GM-60 section 5, step 4). Selected lines stay changes; an unselected removed
+/// line (stage) or added line (unstage) becomes context, the other unselected ones are dropped. Repeated indices
+/// have no effect: the lines are walked in order.
+fn selection_patch(
+    header: &str,
+    hunks: &[Hunk],
+    selection: &[HunkSelection],
+    unstage: bool,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+
+    // Before the indices: a symlink or a deletion has no hunks to select, and the refusal must say why.
+    if header_modes(header).any(|mode| mode == "160000" || mode == "120000") {
+        return Err(
+            "Submodules and symbolic links can only be staged or unstaged as a whole file"
+                .to_owned(),
+        );
+    }
+    if header
+        .lines()
+        .any(|line| line.starts_with("deleted file mode "))
+    {
+        return Err("A deleted file can only be staged or unstaged as a whole file".to_owned());
+    }
+    let invalid = || "Invalid selection".to_owned();
+    let mut selected: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for choice in selection {
+        let index = choice.hunk as usize;
+        let hunk = hunks.get(index).ok_or_else(invalid)?;
+        for line in &choice.lines {
+            let line = *line as usize;
+            if hunk
+                .lines
+                .get(line)
+                .is_none_or(|line| line.kind == LineKind::Context)
+            {
+                return Err(invalid());
+            }
+            selected.entry(index).or_default().insert(line);
+        }
+    }
+    if selected.is_empty() {
+        return Err(invalid());
+    }
+    let new_file_mode = header
+        .lines()
+        .find_map(|line| line.strip_prefix("new file mode "));
+    // Reverse-applying all of a creation patch leaves an empty blob in the index, not a removal.
+    // A new file only has added lines, and every selected index is one of them.
+    if unstage
+        && new_file_mode.is_some()
+        && selected.values().map(BTreeSet::len).sum::<usize>()
+            == hunks.iter().map(|hunk| hunk.lines.len()).sum::<usize>()
+    {
+        return Err("Unstage the whole file to remove a new file from the index".to_owned());
+    }
+
+    // Git already quoted the names (`core.quotePath` is pinned) and ended one holding a space with a tab.
+    let first_line = header.lines().next().ok_or_else(invalid)?;
+    let new_name = header
+        .lines()
+        .find_map(|line| line.strip_prefix("+++ "))
+        .ok_or_else(invalid)?;
+    let mut patch = format!("{first_line}\n");
+    match new_file_mode.filter(|_| !unstage) {
+        Some(mode) => writeln!(patch, "new file mode {mode}\n--- /dev/null\n+++ {new_name}"),
+        // The old name is the new one with the `a/` prefix (after the quote when Git quoted it).
+        None => writeln!(
+            patch,
+            "--- {}\n+++ {new_name}",
+            new_name.replacen("b/", "a/", 1)
+        ),
+    }
+    .unwrap();
+    // Line-count delta of the hunks emitted so far: the side Git does not match against moves by it.
+    let mut delta = 0_i64;
+    for (index, hunk) in hunks.iter().enumerate() {
+        let Some(lines) = selected.get(&index) else {
+            continue;
+        };
+        let mut body = String::new();
+        let (mut old_count, mut new_count) = (0_u32, 0_u32);
+        let (mut old_ended, mut new_ended) = (false, false);
+        for (line_index, line) in hunk.lines.iter().enumerate() {
+            let prefix = match (line.kind, lines.contains(&line_index), unstage) {
+                (LineKind::Context, ..) => ' ',
+                (LineKind::Added, true, _) => '+',
+                (LineKind::Removed, true, _) => '-',
+                (LineKind::Added, false, false) | (LineKind::Removed, false, true) => continue,
+                (LineKind::Added, false, true) | (LineKind::Removed, false, false) => ' ',
+            };
+            let (old_side, new_side) = (prefix != '+', prefix != '-');
+            // `git apply` would glue a line after one that has no newline (E6b).
+            if old_side && old_ended || new_side && new_ended {
+                return Err("Select the end-of-file change together".to_owned());
+            }
+            old_count += u32::from(old_side);
+            new_count += u32::from(new_side);
+            writeln!(body, "{prefix}{}", line.text).unwrap();
+            if line.no_newline {
+                old_ended |= old_side;
+                new_ended |= new_side;
+                body.push_str("\\ No newline at end of file\n");
+            }
+        }
+        // A count of 0 puts the start on the line before the hunk. The index side keeps its lines, so its emitted
+        // count is the original one.
+        let position = |start: u32, count: u32| i64::from(start) + i64::from(count == 0);
+        let start = |position: i64, count: u32| position - i64::from(count == 0);
+        let (old_start, new_start) = if unstage {
+            let new_position = position(hunk.new_start, new_count);
+            (
+                start(new_position - delta, old_count),
+                i64::from(hunk.new_start),
+            )
+        } else {
+            let old_position = position(hunk.old_start, old_count);
+            (
+                i64::from(hunk.old_start),
+                start(old_position + delta, new_count),
+            )
+        };
+        delta += i64::from(new_count) - i64::from(old_count);
+        write!(
+            patch,
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n{body}"
+        )
+        .unwrap();
+    }
+    Ok(patch)
+}
+
+/// Whether a `filter` attribute (Git LFS, custom clean/smudge) applies to `path_bytes`: its diff shows the cleaned
+/// form, not the file.
+fn has_filter_attribute(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
+    let input = [path_bytes, b"\0"].concat();
+    let output = execute_ok(
+        git_in(path, &["check-attr", "--stdin", "-z", "filter"]),
+        Collect {
+            input: Some(&input),
+            ..Collect::default()
+        },
+    )?;
+    let value = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .nth(2)
+        .ok_or_else(|| "Git returned an invalid attribute".to_owned())?;
+    Ok(!matches!(value, b"unspecified" | b"unset"))
+}
+
+/// Stages (`Unstaged` group) or unstages (`Staged` group) the selected lines of one file, as they were in the diff
+/// whose header is `snapshot` (GM-60 section 5). Anything else than a plain text change is refused, never turned
+/// into a whole-file action; the worktree is never written.
+fn apply_selection(
+    path: &Path,
+    path_bytes: &[u8],
+    group: StatusGroup,
+    snapshot: &str,
+    selection: &[HunkSelection],
+) -> Result<RepositoryStatus, String> {
+    let diff = file_diff(path, path_bytes, group)?;
+    match diff.kind {
+        FileDiffKind::Text => {}
+        FileDiffKind::Conflict => return Err("Resolve the conflict first".to_owned()),
+        FileDiffKind::Binary | FileDiffKind::Submodule => {
+            return Err(
+                "Binary files and submodules can only be staged or unstaged as a whole file"
+                    .to_owned(),
+            );
+        }
+    }
+    if diff.snapshot.as_deref() != Some(snapshot) {
+        return Err("The file changed since its diff was shown; review it again".to_owned());
+    }
+    // Before the patch: `file_diff` withholds a filtered file's hunks, so any index would read as invalid.
+    if diff.hunks.is_empty() && has_filter_attribute(path, path_bytes)? {
+        return Err(
+            "Files with a filter attribute (such as Git LFS) can only be staged or unstaged as a whole file"
+                .to_owned(),
+        );
+    }
+    let unstage = group == StatusGroup::Staged;
+    let patch = selection_patch(snapshot, &diff.hunks, selection, unstage)?;
+    // A repository's `apply.whitespace=error` would reject the patch, and `fix` would rewrite the staged bytes.
+    let mut args = vec![
+        "-c",
+        "apply.whitespace=nowarn",
+        "-c",
+        "apply.ignoreWhitespace=no",
+        "apply",
+        "--cached",
+    ];
+    if unstage {
+        args.push("-R");
+    }
+    // ponytail: no compare-and-swap in the Git CLI; an external index writer between this check and the apply is
+    // re-validated by `git apply` under index.lock (conflict: refused; elsewhere: applied at an offset, E8b).
+    execute_ok(
+        git_in(path, &args),
+        Collect {
+            input: Some(patch.as_bytes()),
+            ..Collect::default()
+        },
+    )?;
+    repository_status(path)
 }
 
 /// Runs `args` with `path_bytes` as a NUL-terminated pathspec on stdin, then returns the new status.
@@ -1893,6 +2272,27 @@ async fn unstage_status_entry(
     .await
 }
 
+/// Stages (`Unstaged` group) or unstages (`Staged` group) lines of the diff the page showed, named by `snapshot`
+/// and by indices; Rust rebuilds the patch from its own fresh diff, the page never sends patch text.
+#[tauri::command]
+async fn apply_diff_selection(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+    group: StatusGroup,
+    snapshot: String,
+    selection: Vec<HunkSelection>,
+) -> Result<RepositoryStatus, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not apply the selection",
+        move |root| apply_selection(root, &path_bytes, group, &snapshot, &selection),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn load_more_commits(
     state: tauri::State<'_, AppState>,
@@ -1927,7 +2327,8 @@ pub fn run() {
             get_file_diff,
             resolve_conflict_file,
             stage_status_entry,
-            unstage_status_entry
+            unstage_status_entry,
+            apply_diff_selection
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GitMiro");
@@ -1936,13 +2337,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMIT_PAGE_SIZE, Collect, Commit, CommitIdentity, ConflictSide, ConflictVersionKind,
-        FileDiffKind, GraphState, MAX_GIT_STDERR_BYTES, MAX_GIT_STDOUT_BYTES, StatusGroup,
-        StatusKind, collect_output, commit_changes, commit_message_metadata, commit_page,
-        current_branch, file_diff, history_head, history_refs, is_commit_id, is_gitlink,
-        page_commits, parse_commits, parse_status, read_capped, repository_root, repository_status,
-        resolve_conflict_side, stage_status_path, unstage_status_path, validate_graph_state,
-        write_commit_message,
+        COMMIT_PAGE_SIZE, Commit, CommitIdentity, ConflictSide, ConflictVersionKind, FileDiffKind,
+        GraphState, MAX_GIT_STDOUT_BYTES, StatusGroup, StatusKind, commit_changes,
+        commit_message_metadata, commit_page, current_branch, file_diff, history_head,
+        history_refs, is_commit_id, is_gitlink, page_commits, parse_commits, parse_status,
+        read_capped, repository_root, repository_status, resolve_conflict_side, stage_status_path,
+        unstage_status_path, validate_graph_state, write_commit_message,
     };
 
     #[test]
@@ -2129,7 +2529,10 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
         )
         .unwrap();
         #[cfg(unix)]
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         run_git(&["config", "core.hooksPath", "hooks"]);
         fs::write(path.join("staged.txt"), "staged\n").unwrap();
         run_git(&["add", "staged.txt"]);
@@ -2499,9 +2902,41 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn kills_the_whole_process_group_of_a_clone() {
+        use super::kill_process_tree;
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        // Like `run_clone`: a group of its own, with a grandchild (a transport, an index-pack) in it.
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut grandchild = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut grandchild)
+            .unwrap();
+        let pid = grandchild.trim();
+        kill_process_tree(&mut child);
+        child.wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300)); // until init reaps it
+        let alive = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!alive.success(), "grandchild {pid} survived");
+    }
+
     #[cfg(windows)]
     #[test]
     fn drains_both_child_pipes_before_waiting_for_exit() {
+        use super::{Collect, MAX_GIT_STDERR_BYTES, collect_output};
         use std::process::{Command, Stdio};
 
         let mut child = Command::new("powershell")
@@ -2898,7 +3333,7 @@ mod regression_tests {
             }
         }
 
-        fn commit_file(&self, name: &str, contents: &str, message: &str) {
+        pub(super) fn commit_file(&self, name: &str, contents: &str, message: &str) {
             self.write(name, contents);
             self.git(&["add", name]);
             self.git(&["commit", "--quiet", "-m", message]);
@@ -3715,3 +4150,6 @@ mod clone_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod partial_staging_tests;
