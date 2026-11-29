@@ -409,66 +409,6 @@ fn applies_several_hunks_in_one_call_whatever_their_order_in_the_selection() {
 }
 
 #[test]
-fn keeps_carriage_returns_exactly_with_autocrlf_false() {
-    let repo = TempRepo::new();
-    repo.commit_file("crlf.txt", "a\r\nb\r\nc\r\n", "base");
-    repo.write("crlf.txt", "a\r\nB\r\nc\r\n");
-    let shown = diff(&repo, "crlf.txt", UNSTAGED);
-    assert!(
-        shown.hunks[0]
-            .lines
-            .iter()
-            .all(|line| line.text.ends_with('\r'))
-    );
-    apply(&repo, "crlf.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]).unwrap();
-    assert_eq!(index(&repo, "crlf.txt"), b"a\r\nB\r\nc\r\n");
-}
-
-#[test]
-fn stages_the_index_form_with_autocrlf_true_and_leaves_the_crlf_worktree() {
-    let repo = TempRepo::new();
-    repo.git(&["config", "core.autocrlf", "true"]);
-    repo.commit_file("eol.txt", "a\nb\nc\n", "base");
-    repo.write("eol.txt", "a\r\nB\r\nc\r\n");
-    let shown = diff(&repo, "eol.txt", UNSTAGED);
-    assert!(
-        shown.hunks[0]
-            .lines
-            .iter()
-            .all(|line| !line.text.ends_with('\r'))
-    );
-    apply(&repo, "eol.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]).unwrap();
-    assert_eq!(index(&repo, "eol.txt"), b"a\nB\nc\n");
-    assert_eq!(worktree(&repo, "eol.txt"), b"a\r\nB\r\nc\r\n");
-}
-
-#[test]
-fn stages_and_unstages_end_of_file_changes_without_a_newline() {
-    let repo = TempRepo::new();
-    repo.commit_file("eof.txt", "a\nb", "base");
-    repo.write("eof.txt", "a\nc");
-    let shown = diff(&repo, "eof.txt", UNSTAGED);
-    assert!(
-        shown.hunks[0]
-            .lines
-            .iter()
-            .filter(|line| line.kind != LineKind::Context)
-            .all(|line| line.no_newline)
-    );
-    apply(&repo, "eof.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]).unwrap();
-    assert_eq!(index(&repo, "eof.txt"), b"a\nc");
-
-    repo.write("eof.txt", "a\nc\nd");
-    let shown = diff(&repo, "eof.txt", UNSTAGED);
-    apply(&repo, "eof.txt", UNSTAGED, &shown, vec![whole(&shown, 0)]).unwrap();
-    assert_eq!(index(&repo, "eof.txt"), b"a\nc\nd");
-    let shown = diff(&repo, "eof.txt", STAGED);
-    apply(&repo, "eof.txt", STAGED, &shown, vec![whole(&shown, 0)]).unwrap();
-    assert_eq!(index(&repo, "eof.txt"), b"a\nb");
-    assert_eq!(worktree(&repo, "eof.txt"), b"a\nc\nd");
-}
-
-#[test]
 fn stages_untracked_files_with_unicode_and_spaces_in_their_names() {
     let repo = TempRepo::new();
     repo.commit_file("base.txt", "base\n", "base");
@@ -489,20 +429,6 @@ fn stages_untracked_files_with_unicode_and_spaces_in_their_names() {
         assert!(has(&status.staged, name, StatusKind::Added));
         assert!(has(&status.unstaged, name, StatusKind::Modified));
     }
-}
-
-#[test]
-fn stages_part_of_an_intent_to_add_file() {
-    let repo = TempRepo::new();
-    repo.commit_file("base.txt", "base\n", "base");
-    repo.write("ita.txt", "a\nb\nc\n");
-    repo.git(&["add", "--intent-to-add", "ita.txt"]);
-    let shown = diff(&repo, "ita.txt", UNSTAGED);
-    let status = apply(&repo, "ita.txt", UNSTAGED, &shown, vec![lines(0, &[0, 2])]).unwrap();
-    assert_eq!(index(&repo, "ita.txt"), b"a\nc\n");
-    assert!(has(&status.staged, "ita.txt", StatusKind::Added));
-    assert!(has(&status.unstaged, "ita.txt", StatusKind::Modified));
-    assert_eq!(worktree(&repo, "ita.txt"), b"a\nb\nc\n");
 }
 
 #[test]
@@ -821,6 +747,12 @@ fn pick(diff: &FileDiff, wanted: &[&str]) -> Vec<HunkSelection> {
         .collect()
 }
 
+/// Shows the diff of `name` in `group`, then applies the `wanted` lines of it (see [`pick`]).
+fn select(repo: &TempRepo, name: &str, group: StatusGroup, wanted: &[&str]) {
+    let shown = diff(repo, name, group);
+    apply(repo, name, group, &shown, pick(&shown, wanted)).unwrap();
+}
+
 /// The changed lines and `\` markers of `git diff -U0 [--cached]` for `name`, as Git prints them.
 fn changes(repo: &TempRepo, name: &str, cached: bool) -> Vec<String> {
     let mut args = vec!["diff", "--no-color", "--no-ext-diff", "-U0"];
@@ -897,8 +829,7 @@ fn stages_a_removed_line_without_its_addition_and_unstages_one_added_line() {
     );
 
     // E3: unstage `+l9` alone.
-    let shown = diff(&repo, "file.txt", STAGED);
-    apply(&repo, "file.txt", STAGED, &shown, pick(&shown, &["+l9"])).unwrap();
+    select(&repo, "file.txt", STAGED, &["+l9"]);
     assert_state(
         &repo,
         "file.txt",
@@ -909,11 +840,9 @@ fn stages_a_removed_line_without_its_addition_and_unstages_one_added_line() {
     );
 
     // Stage it again, then unstage `-l2` without touching `+l9`.
-    let shown = diff(&repo, "file.txt", UNSTAGED);
-    apply(&repo, "file.txt", UNSTAGED, &shown, pick(&shown, &["+l9"])).unwrap();
+    select(&repo, "file.txt", UNSTAGED, &["+l9"]);
     assert_state(&repo, "file.txt", &e2, &["-l2", "+l9"], &["+L2"], &changed);
-    let shown = diff(&repo, "file.txt", STAGED);
-    apply(&repo, "file.txt", STAGED, &shown, pick(&shown, &["-l2"])).unwrap();
+    select(&repo, "file.txt", STAGED, &["-l2"]);
     assert_state(
         &repo,
         "file.txt",
@@ -954,8 +883,7 @@ fn stages_and_unstages_single_lines_of_adjacent_removals_and_additions() {
     );
 
     // A removal without the addition next to it.
-    let shown = diff(&repo, "file.txt", UNSTAGED);
-    apply(&repo, "file.txt", UNSTAGED, &shown, pick(&shown, &["-l4"])).unwrap();
+    select(&repo, "file.txt", UNSTAGED, &["-l4"]);
     let step2 = step1.replace("l4\n", "");
     assert_state(
         &repo,
@@ -967,8 +895,7 @@ fn stages_and_unstages_single_lines_of_adjacent_removals_and_additions() {
     );
 
     // Unstage the addition, keep the removal staged.
-    let shown = diff(&repo, "file.txt", STAGED);
-    apply(&repo, "file.txt", STAGED, &shown, pick(&shown, &["+L5"])).unwrap();
+    select(&repo, "file.txt", STAGED, &["+L5"]);
     let step3 = base.replace("l4\n", "");
     assert_state(
         &repo,
@@ -1027,15 +954,7 @@ fn stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines
         &["+c", NO_NEWLINE],
         "a\nc",
     );
-    let shown = diff(&repo, "replace.txt", UNSTAGED);
-    apply(
-        &repo,
-        "replace.txt",
-        UNSTAGED,
-        &shown,
-        pick(&shown, &["+c"]),
-    )
-    .unwrap();
+    select(&repo, "replace.txt", UNSTAGED, &["+c"]);
     assert_state(
         &repo,
         "replace.txt",
@@ -1044,8 +963,7 @@ fn stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines
         &[],
         "a\nc",
     );
-    let shown = diff(&repo, "replace.txt", STAGED);
-    apply(&repo, "replace.txt", STAGED, &shown, pick(&shown, &["+c"])).unwrap();
+    select(&repo, "replace.txt", STAGED, &["+c"]);
     assert_state(
         &repo,
         "replace.txt",
@@ -1077,8 +995,7 @@ fn stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines
         &["+c", NO_NEWLINE],
         "a\nb\nc",
     );
-    let shown = diff(&repo, "append.txt", UNSTAGED);
-    apply(&repo, "append.txt", UNSTAGED, &shown, pick(&shown, &["+c"])).unwrap();
+    select(&repo, "append.txt", UNSTAGED, &["+c"]);
     assert_state(
         &repo,
         "append.txt",
@@ -1090,15 +1007,7 @@ fn stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines
 
     // The final newline removed, then restored by unstaging.
     repo.write("final.txt", "a\nb");
-    let shown = diff(&repo, "final.txt", UNSTAGED);
-    apply(
-        &repo,
-        "final.txt",
-        UNSTAGED,
-        &shown,
-        pick(&shown, &["-b", "+b"]),
-    )
-    .unwrap();
+    select(&repo, "final.txt", UNSTAGED, &["-b", "+b"]);
     assert_state(
         &repo,
         "final.txt",
@@ -1107,15 +1016,7 @@ fn stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines
         &[],
         "a\nb",
     );
-    let shown = diff(&repo, "final.txt", STAGED);
-    apply(
-        &repo,
-        "final.txt",
-        STAGED,
-        &shown,
-        pick(&shown, &["-b", "+b"]),
-    )
-    .unwrap();
+    select(&repo, "final.txt", STAGED, &["-b", "+b"]);
     assert_state(
         &repo,
         "final.txt",
@@ -1160,8 +1061,7 @@ fn moves_later_hunks_by_the_lines_selected_before_them_in_both_directions() {
         &changed,
     );
 
-    let shown = diff(&repo, "file.txt", STAGED);
-    apply(&repo, "file.txt", STAGED, &shown, pick(&shown, &["-l15"])).unwrap();
+    select(&repo, "file.txt", STAGED, &["-l15"]);
     let step2 = base.replace("l2\n", "l2\nx2\n").replace("l28\n", "");
     assert_state(
         &repo,
@@ -1172,15 +1072,7 @@ fn moves_later_hunks_by_the_lines_selected_before_them_in_both_directions() {
         &changed,
     );
 
-    let shown = diff(&repo, "file.txt", UNSTAGED);
-    apply(
-        &repo,
-        "file.txt",
-        UNSTAGED,
-        &shown,
-        pick(&shown, &["+L15", "+x3"]),
-    )
-    .unwrap();
+    select(&repo, "file.txt", UNSTAGED, &["+L15", "+x3"]);
     let step3 = step2
         .replace("x2\n", "x2\nx3\n")
         .replace("l15\n", "l15\nL15\n");
@@ -1199,15 +1091,7 @@ fn stages_single_lines_of_crlf_content_with_autocrlf_false_and_true() {
     let repo = TempRepo::new();
     repo.commit_file("crlf.txt", "a\r\nb\r\nc\r\n", "base");
     repo.write("crlf.txt", "a\r\nB\r\nc\r\nd\r\n");
-    let shown = diff(&repo, "crlf.txt", UNSTAGED);
-    apply(
-        &repo,
-        "crlf.txt",
-        UNSTAGED,
-        &shown,
-        pick(&shown, &["-b\r", "+d\r"]),
-    )
-    .unwrap();
+    select(&repo, "crlf.txt", UNSTAGED, &["-b\r", "+d\r"]);
     assert_state(
         &repo,
         "crlf.txt",
@@ -1221,8 +1105,7 @@ fn stages_single_lines_of_crlf_content_with_autocrlf_false_and_true() {
     repo.git(&["config", "core.autocrlf", "true"]);
     repo.commit_file("eol.txt", "a\nb\nc\n", "base");
     repo.write("eol.txt", "a\r\nB\r\nc\r\nd\r\n");
-    let shown = diff(&repo, "eol.txt", UNSTAGED);
-    apply(&repo, "eol.txt", UNSTAGED, &shown, pick(&shown, &["+d"])).unwrap();
+    select(&repo, "eol.txt", UNSTAGED, &["+d"]);
     assert_state(
         &repo,
         "eol.txt",
@@ -1243,8 +1126,7 @@ fn stages_untracked_and_intent_to_add_files_line_by_line() {
             repo.git(&["add", "--intent-to-add", name]);
         }
         // The creation patch with one line, then a second line on the now tracked entry.
-        let shown = diff(&repo, name, UNSTAGED);
-        apply(&repo, name, UNSTAGED, &shown, pick(&shown, &["+u2"])).unwrap();
+        select(&repo, name, UNSTAGED, &["+u2"]);
         assert_state(
             &repo,
             name,
@@ -1253,8 +1135,7 @@ fn stages_untracked_and_intent_to_add_files_line_by_line() {
             &["+u1", "+u3"],
             "u1\nu2\nu3\n",
         );
-        let shown = diff(&repo, name, UNSTAGED);
-        apply(&repo, name, UNSTAGED, &shown, pick(&shown, &["+u3"])).unwrap();
+        select(&repo, name, UNSTAGED, &["+u3"]);
         assert_state(
             &repo,
             name,
@@ -1265,8 +1146,7 @@ fn stages_untracked_and_intent_to_add_files_line_by_line() {
         );
 
         // Unstage one line of the new file; its last staged line can only go with the whole file (E12b).
-        let shown = diff(&repo, name, STAGED);
-        apply(&repo, name, STAGED, &shown, pick(&shown, &["+u2"])).unwrap();
+        select(&repo, name, STAGED, &["+u2"]);
         assert_state(
             &repo,
             name,
