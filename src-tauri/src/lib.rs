@@ -1010,7 +1010,8 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
         (FileDiffKind::Text, Vec::new())
     } else {
         let hunks = parse_hunks(&patch).unwrap_or_default();
-        let filtered = !hunks.is_empty() && has_filter_attribute(path, path_bytes)?;
+        // An attribute lookup that fails withholds the hunks too: the diff still shows, line actions are refused.
+        let filtered = !hunks.is_empty() && has_filter_attribute(path, path_bytes).unwrap_or(true);
         (
             FileDiffKind::Text,
             if filtered { Vec::new() } else { hunks },

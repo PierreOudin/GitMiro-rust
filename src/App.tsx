@@ -472,16 +472,12 @@ function App() {
       setHistoryFilter("");
       statusRefreshRef.current++;
       setStatusError(null);
-      diffRequestRef.current++;
+      closeFileDiff(); // also ends a pending diff load, which would otherwise hold every focus move back
       clearPersistTimer();
       setCommitMessage(opened.commit.draft);
       setIsAmend(false);
       setCommitError(null);
       setIdentityPrompt(null);
-      selectedDiffRef.current = null;
-      setSelectedDiff(null);
-      setFileDiff(null);
-      setDiffError(null);
       setRepository(opened);
       setOpenGeneration((generation) => generation + 1);
       setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
@@ -707,6 +703,7 @@ function App() {
     const current = selectedDiffRef.current;
     if (!current || !repository) return;
     if (diffGroupAfterChange(status, current.pathBytes, current.group) !== current.group) {
+      focusHunkAction(0); // a control of the closed diff may have held the focus (else the message box takes it)
       followFileDiff(status, current);
       return;
     }
@@ -750,7 +747,11 @@ function App() {
     setActivity(`${running} ${noun} of ${current.path}…`);
     focusHunkAction(selection[0].hunk);
     // Opening another diff or going back to history stays possible meanwhile: the result must not reopen this one.
-    const stillShown = () => selectedDiffRef.current === current;
+    // The same file's diff opened again (a new selection object, maybe read before the apply) still gets it.
+    const shownDiff = () => {
+      const shown = selectedDiffRef.current;
+      return shown && samePathBytes(shown.pathBytes, current.pathBytes) ? shown : null;
+    };
     try {
       const status = await invoke<RepositoryStatus>("apply_diff_selection", {
         path: targetPath,
@@ -761,16 +762,14 @@ function App() {
       });
       if (requestId === statusRefreshRef.current) {
         setRepository((repo) => repo?.path === targetPath ? { ...repo, status } : repo);
-        // Follow the file even if its Diff button was clicked again meanwhile (a new selection object, maybe read
-        // before the apply); another file's diff stays as it is.
-        const shown = selectedDiffRef.current;
-        const group = shown && samePathBytes(shown.pathBytes, current.pathBytes) ? followFileDiff(status, shown) : null;
+        const shown = shownDiff();
+        const group = shown ? followFileDiff(status, shown) : null;
         setActivity(`${done} ${noun} of ${current.path}${group && group !== shown?.group
           ? `. No ${shown?.group} changes left; showing its ${group} changes` : ""}`);
       }
     } catch (error) {
       if (requestId === statusRefreshRef.current) {
-        if (stillShown()) {
+        if (shownDiff()) {
           setDiffError(String(error));
           focusTargetRef.current = () => document.querySelector<HTMLElement>(".file-diff-error button");
         } else {
