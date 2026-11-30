@@ -2924,13 +2924,22 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
         let pid = grandchild.trim();
         kill_process_tree(&mut child);
         child.wait().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300)); // until init reaps it
-        let alive = Command::new("kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!alive.success(), "grandchild {pid} survived");
+        std::thread::sleep(std::time::Duration::from_millis(300)); // until the kill lands
+        // Dead means gone or a zombie: where PID 1 does not reap orphans (a container without `--init`), the killed
+        // grandchild stays a zombie, which `kill -0` would still report.
+        let state = String::from_utf8_lossy(
+            &Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .trim()
+        .to_owned();
+        assert!(
+            state.is_empty() || state.starts_with('Z'),
+            "grandchild {pid} survived ({state})"
+        );
     }
 
     #[cfg(windows)]
