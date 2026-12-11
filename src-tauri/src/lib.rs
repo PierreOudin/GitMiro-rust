@@ -14,6 +14,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tauri::Manager;
+
+mod settings;
 
 const MAX_GIT_STDOUT_BYTES: usize = 512 * 1024;
 const MAX_GIT_STDERR_BYTES: usize = 16 * 1024;
@@ -2312,6 +2315,22 @@ async fn load_more_commits(
     .await
 }
 
+fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not locate the settings folder: {error}"))
+}
+
+#[tauri::command]
+async fn load_settings(app: tauri::AppHandle) -> Result<settings::LoadedSettings, String> {
+    Ok(settings::load(&settings_dir(&app)?))
+}
+
+#[tauri::command]
+async fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<(), String> {
+    settings::save(&settings_dir(&app)?, &settings)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2328,7 +2347,9 @@ pub fn run() {
             resolve_conflict_file,
             stage_status_entry,
             unstage_status_entry,
-            apply_diff_selection
+            apply_diff_selection,
+            load_settings,
+            save_settings
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GitMiro");
