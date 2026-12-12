@@ -4197,10 +4197,15 @@ mod clone_tests {
         fs::create_dir(&source).unwrap();
         let destination = temp.0.join("clone");
 
-        let error = clone(source.to_str().unwrap(), &destination).unwrap_err();
+        let source = source.to_str().unwrap();
+        let error = clone(source, &destination).unwrap_err();
 
+        // Git words it by the path's form, not by version: a path with a ':' (a Windows drive) goes through the
+        // transport ("does not appear to be a git repository"), any other one is refused first ("repository '<path>'
+        // does not exist": Unix paths, and relative paths on Windows; Git 2.43 and 2.51 alike). GM-81 compatibility fix.
         assert!(
-            error.contains("does not appear to be a git repository"),
+            error.contains("does not appear to be a git repository")
+                || error.contains(&format!("repository '{source}' does not exist")),
             "{error}"
         );
         assert!(!destination.exists());
