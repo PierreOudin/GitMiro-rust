@@ -3,19 +3,26 @@
 //! `docs/gm87-branches-backend.md`.
 //!
 //! Every mutation is refused unless HEAD, the index and the working tree read as they did for the page's `token`
-//! (from `list`), and its target ref still holds the object id the page showed. The new branch ref is created before
-//! the switch, so a refused or failed switch only has to remove the ref it just created; `git switch` itself never
-//! forces, merges, stashes or overwrites an ignored file (`--no-overwrite-ignore`).
+//! (from `list`: the status plus the bytes of every changed or untracked file), and its target ref still holds the
+//! object id the page showed. The new branch ref is created before the switch, so a refused or failed switch only has
+//! to remove the ref it just created, once HEAD shows it is not on it; `git switch` itself never forces, merges,
+//! stashes or overwrites an ignored file (`--no-overwrite-ignore`).
 
 use crate::{
     Collect, MAX_HISTORY_REFS_BYTES, conflict_blocks::fault, execute, execute_ok, git_in,
     git_output, history_head, is_object_id, optional_text, parse_status, stderr_text, stdout_text,
 };
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const STALE: &str = "The repository changed since the branches were shown (HEAD, index or working tree). Nothing \
                      was changed; reload the branches and try again";
+/// Above this many bytes of changed and untracked files, no token is computed and every mutation is refused: hashing
+/// them on each list would be slow, and a confirmation must not go through unverified.
+const MAX_FINGERPRINT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// What HEAD stands on. `Unborn`: HEAD names a branch that has no commit yet (a new repository, an orphan branch).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -87,6 +94,15 @@ struct State {
     branches: Branches,
     /// Unmerged index entries (a conflict, even without a merge in progress).
     conflicts: bool,
+    /// Why the working tree could not be fingerprinted: every mutation is then refused.
+    unverifiable: Option<String>,
+}
+
+impl State {
+    /// Reads as `before` did, fingerprint included.
+    fn same_as(&self, before: &State) -> bool {
+        self.unverifiable.is_none() && self.branches.token == before.branches.token
+    }
 }
 
 /// The branches, HEAD and the snapshot token. Writes nothing (not even the index's stat cache).
@@ -118,12 +134,19 @@ fn read(root: &Path) -> Result<State, String> {
         .unstaged
         .iter()
         .any(|entry| entry.kind == crate::StatusKind::Conflicting);
-    let token = format!(
-        "gm87-v1 {} {} {}",
-        root.display(),
-        head.token(),
-        crate::conflict_blocks::object_id(root, &status, false)?
-    );
+    let (token, unverifiable) = match fingerprint(root, &status) {
+        Ok(fingerprint) => {
+            let mut snapshot = status;
+            snapshot.extend_from_slice(b"\0\0");
+            snapshot.extend(fingerprint);
+            let id = crate::conflict_blocks::object_id(root, &snapshot, false)?;
+            (
+                format!("gm87-v2 {} {} {id}", root.display(), head.token()),
+                None,
+            )
+        }
+        Err(error) => ("gm87-v2 unverifiable".to_owned(), Some(error)),
+    };
     Ok(State {
         branches: Branches {
             head,
@@ -132,7 +155,137 @@ fn read(root: &Path) -> Result<State, String> {
             token,
         },
         conflicts,
+        unverifiable,
     })
+}
+
+/// What the status does not show: the bytes, type and executable bit of every untracked file and of every tracked
+/// file whose working tree copy differs from the index (`.M`, `.T`, `.A` intent-to-add), whose status line stays the
+/// same when they are edited again. An unchanged tracked file is left to Git: any edit makes it `.M`. Ignored files
+/// are not in the status, so not here either (`--no-overwrite-ignore` protects them on a switch). Reads the files and
+/// writes nothing (`hash-object` without `-w` or filters, no index refresh). An unreadable or vanished file, another
+/// file type, or over `MAX_FINGERPRINT_BYTES` is an error, never a partial fingerprint.
+fn fingerprint(root: &Path, status: &[u8]) -> Result<Vec<u8>, String> {
+    let malformed = || "Malformed Git status record".to_owned();
+    // (path, type and mode, read by hash-object)
+    let mut entries = Vec::new();
+    let mut stdin_paths = Vec::new();
+    let mut size = 0;
+    let mut records = status.split(|byte| *byte == 0);
+    while let Some(record) = records.next() {
+        let changed = |fields: usize| -> Result<Option<&[u8]>, String> {
+            let fields: Vec<_> = record.splitn(fields, |byte| *byte == b' ').collect();
+            let worktree = fields
+                .get(1)
+                .and_then(|xy| xy.get(1))
+                .ok_or_else(malformed)?;
+            Ok((!b".D".contains(worktree)).then(|| fields[fields.len() - 1]))
+        };
+        let path = match record.first() {
+            Some(b'1') => changed(9)?,
+            Some(b'2') => {
+                records.next(); // the original path of a rename
+                changed(10)?
+            }
+            Some(b'?') => Some(record.get(2..).ok_or_else(malformed)?),
+            _ => None,
+        };
+        let Some(path) = path else { continue };
+        let shown = String::from_utf8_lossy(path);
+        let unreadable = |error: std::io::Error| format!("'{shown}' could not be read: {error}");
+        let file =
+            root.join(os_path(path).ok_or_else(|| format!("'{shown}' is not a valid path here"))?);
+        let metadata = fs::symlink_metadata(&file).map_err(unreadable)?;
+        let kind = metadata.file_type();
+        let description = if kind.is_symlink() {
+            let target = fs::read_link(&file).map_err(unreadable)?;
+            format!("link {}", target.display()).into_bytes()
+        } else if kind.is_dir() {
+            // A submodule or a nested repository: Git does not look inside it, nor does a switch.
+            b"dir".to_vec()
+        } else if kind.is_file() {
+            size += metadata.len();
+            quote(path, &mut stdin_paths);
+            #[cfg(unix)]
+            let executable =
+                std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0;
+            #[cfg(not(unix))]
+            let executable = false;
+            if executable {
+                b"file x".to_vec()
+            } else {
+                b"file".to_vec()
+            }
+        } else {
+            return Err(format!("'{shown}' is not a file, a folder or a link"));
+        };
+        entries.push((path, description, kind.is_file()));
+    }
+    if size > MAX_FINGERPRINT_BYTES {
+        return Err(format!(
+            "the changed and untracked files hold over {} MiB",
+            MAX_FINGERPRINT_BYTES / 1024 / 1024
+        ));
+    }
+    let ids = if stdin_paths.is_empty() {
+        String::new()
+    } else {
+        stdout_text(&execute_ok(
+            git_in(root, &["hash-object", "--no-filters", "--stdin-paths"]),
+            Collect {
+                input: Some(&stdin_paths),
+                stdout_limit: MAX_HISTORY_REFS_BYTES,
+                ..Collect::default()
+            },
+        )?)
+    };
+    let invalid = || "Git returned invalid object IDs".to_owned();
+    let mut ids = ids.lines();
+    let mut fingerprint = Vec::new();
+    for (path, description, hashed) in entries {
+        fingerprint.extend_from_slice(path);
+        fingerprint.push(0);
+        fingerprint.extend(description);
+        if hashed {
+            let id = ids
+                .next()
+                .filter(|id| is_object_id(id))
+                .ok_or_else(invalid)?;
+            fingerprint.push(b' ');
+            fingerprint.extend_from_slice(id.as_bytes());
+        }
+        fingerprint.push(0);
+    }
+    if ids.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(fingerprint)
+}
+
+/// Appends `path` as one `--stdin-paths` line, C-quoted so that no name can end the line or start Git's own quoting
+/// (a leading `"`, a newline, a trailing CR).
+fn quote(path: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &byte in path {
+        if byte < 0x20 || byte == 0x7f || byte == b'"' || byte == b'\\' {
+            out.extend_from_slice(format!("\\{byte:03o}").as_bytes());
+        } else {
+            out.push(byte);
+        }
+    }
+    out.extend_from_slice(b"\"\n");
+}
+
+/// A path from Git's output: any bytes on Unix, UTF-8 on Windows (Git for Windows writes UTF-8).
+fn os_path(bytes: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        Some(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes).into())
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(PathBuf::from)
+    }
 }
 
 fn head(root: &Path) -> Result<Head, String> {
@@ -246,6 +399,12 @@ fn tracking(refname: &str, track: &str) -> Upstream {
 /// Reads the repository again under the mutation lock and refuses anything a branch switch must not run on.
 fn checked(root: &Path, token: &str) -> Result<State, String> {
     let state = read(root)?;
+    if let Some(error) = &state.unverifiable {
+        return Err(format!(
+            "The local changes could not be checked ({error}), so the switch cannot be confirmed safely. Nothing was \
+             changed"
+        ));
+    }
     if state.branches.token != token {
         return Err(STALE.to_owned());
     }
@@ -486,26 +645,52 @@ fn create_and_switch(
 }
 
 /// `git switch` to the local branch `name`, expected to end on `id`. `created`: this action just created the branch,
-/// which is removed again when the switch does not happen.
+/// which is removed again only when HEAD, read after Git stopped, shows the switch did not happen.
 fn switch(root: &Path, before: &State, name: &str, id: &str, created: bool) -> Result<(), String> {
-    let (output, _) = match fault("switch") {
-        Ok(()) => execute(
-            git_in(
-                root,
-                &["switch", "--no-overwrite-ignore", "--no-guess", name],
-            ),
-            Collect::default(),
-        )?,
-        Err(error) => {
-            let error = error.to_string();
-            return Err(undo(root, before, created.then_some((name, id)), &error));
+    // Fault points: `switch` before Git runs; `switch-output` after it ran, its outcome lost (timeout, broken pipe).
+    let ran = fault("switch")
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            execute(
+                git_in(
+                    root,
+                    &["switch", "--no-overwrite-ignore", "--no-guess", name],
+                ),
+                Collect::default(),
+            )
+        })
+        .and_then(|(output, _)| {
+            fault("switch-output")
+                .map(|()| output)
+                .map_err(|error| error.to_string())
+        });
+    let error = match ran {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(stderr_text(&output)),
+        Err(error) => Some(error),
+    };
+    // Whatever Git said, HEAD tells what it reached. Unreadable: nothing is removed, nothing is claimed unchanged.
+    let after = match fault("switch-head")
+        .map_err(|error| error.to_string())
+        .and_then(|()| head(root))
+    {
+        Ok(after) => after,
+        Err(head_error) => {
+            let kept = if created {
+                format!(" The new branch '{name}' was kept, as it may be checked out.")
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "Could not tell whether the switch to '{name}' happened ({}): HEAD could not be read: \
+                 {head_error}.{kept} Reload the repository and review the status before going on",
+                error.as_deref().unwrap_or("Git reported success")
+            ));
         }
     };
     let refname = format!("refs/heads/{name}");
-    let after = head(root)?;
     let switched = matches!(&after, Head::Attached { refname: now, .. } if *now == refname);
-    if !output.status.success() {
-        let error = stderr_text(&output);
+    if let Some(error) = error {
         return Err(if switched {
             // A post-checkout hook's exit status is git switch's own.
             format!("Switched to '{name}', but Git reported an error afterwards: {error}")
@@ -533,8 +718,9 @@ fn switch(root: &Path, before: &State, name: &str, id: &str, created: bool) -> R
     }
 }
 
-/// After a switch that did not happen: removes the branch this action created (`update-ref -d` with its old value:
-/// only while it still points where it was created), and says whether anything else changed.
+/// After a switch that did not happen (HEAD read after Git stopped is not on the branch): removes the branch this
+/// action created (`update-ref -d` with its old value: only while it still points where it was created), and says
+/// whether anything else changed.
 fn undo(root: &Path, before: &State, created: Option<(&str, &str)>, error: &str) -> String {
     let removed = created.map(|(name, id)| {
         let refname = format!("refs/heads/{name}");
@@ -544,7 +730,8 @@ fn undo(root: &Path, before: &State, created: Option<(&str, &str)>, error: &str)
         )
         .is_ok()
     });
-    let unchanged = read(root).is_ok_and(|now| now.branches.token == before.branches.token);
+    let now = read(root);
+    let unchanged = now.as_ref().is_ok_and(|now| now.same_as(before));
     let mut message = format!("Could not switch branches: {error}");
     match (created, removed) {
         (Some((name, _)), Some(false)) => message.push_str(&format!(
@@ -553,10 +740,14 @@ fn undo(root: &Path, before: &State, created: Option<(&str, &str)>, error: &str)
         _ if unchanged => message.push_str(". Nothing was changed"),
         _ => {}
     }
-    if !unchanged {
-        message.push_str(
+    match now {
+        _ if unchanged => {}
+        Ok(now) if now.unverifiable.is_none() => message.push_str(
             ". Git stopped part-way: HEAD, the index or the working tree changed; review the status before going on",
-        );
+        ),
+        _ => message.push_str(
+            ". The working tree could not be read again to check it; review the status before going on",
+        ),
     }
     message
 }

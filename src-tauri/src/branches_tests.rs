@@ -473,6 +473,156 @@ fn refuses_a_stale_snapshot() {
     );
 }
 
+/// Rewrites `name`, keeping its modification time.
+fn rewrite(repo: &TempRepo, name: &str, contents: &str) {
+    let path = repo.path.join(name);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, contents).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+}
+
+/// The status the GM-87 v1 token was made of.
+fn porcelain(repo: &TempRepo) -> Vec<u8> {
+    repo.git(&[
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=all",
+    ])
+    .stdout
+}
+
+/// Requires `change` to leave the status as it was, and a confirmation shown before it to be refused as stale.
+fn stale_after(repo: &TempRepo, what: &str, change: impl FnOnce()) {
+    let side = id(repo, "side");
+    let token = token(repo);
+    let status = porcelain(repo);
+    change();
+    assert_eq!(
+        porcelain(repo),
+        status,
+        "{what}: the status does not show it"
+    );
+    let error = refused(repo, || {
+        checkout(&repo.path, "refs/heads/side", &side, &token)
+    });
+    assert!(
+        error.contains("changed since the branches were shown"),
+        "{what}: {error}"
+    );
+}
+
+#[test]
+fn refuses_a_stale_snapshot_when_only_file_bytes_changed() {
+    let repo = two_commits();
+    // Same commit as main: the switch carries every local change.
+    repo.git(&["branch", "side"]);
+    repo.write("f.txt", "unsaved A\n");
+    repo.write("untracked.txt", "private A\n");
+    repo.write("intent.txt", "intent A\n");
+    repo.git(&["add", "--intent-to-add", "intent.txt"]);
+    // Same length, same modification time.
+    let edits = [
+        ("f.txt", "unsaved B\n"),
+        ("untracked.txt", "private B\n"),
+        ("intent.txt", "intent B\n"),
+    ];
+    for (name, contents) in edits {
+        stale_after(&repo, name, || rewrite(&repo, name, contents));
+    }
+    // A fresh confirmation goes through and carries the latest bytes.
+    let side = id(&repo, "side");
+    checkout(&repo.path, "refs/heads/side", &side, &token(&repo)).unwrap();
+    assert_eq!(on(&repo), "refs/heads/side");
+    for (name, contents) in edits {
+        assert_eq!(fs::read_to_string(repo.path.join(name)).unwrap(), contents);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_stale_snapshot_when_a_link_a_mode_or_an_odd_name_changed() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let repo = two_commits();
+    repo.git(&["branch", "side"]);
+    let link = repo.path.join("link");
+    symlink("aaaa", &link).unwrap(); // dangling, as hash-object could not read it
+    repo.write("script.sh", "echo\n");
+    // Would end a --stdin-paths line, or start Git's own quoting, unless quoted.
+    let odd = "\"quoted\nname\r";
+    repo.write(odd, "odd A\n");
+    stale_after(&repo, "link target", || {
+        fs::remove_file(&link).unwrap();
+        symlink("bbbb", &link).unwrap();
+    });
+    stale_after(&repo, "executable bit", || {
+        fs::set_permissions(
+            repo.path.join("script.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    });
+    stale_after(&repo, "odd name", || rewrite(&repo, odd, "odd B\n"));
+    let side = id(&repo, "side");
+    checkout(&repo.path, "refs/heads/side", &side, &token(&repo)).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap().to_str(), Some("bbbb"));
+    assert_eq!(fs::read_to_string(repo.path.join(odd)).unwrap(), "odd B\n");
+}
+
+#[test]
+fn refuses_when_the_local_changes_cannot_be_read() {
+    let repo = two_commits();
+    repo.git(&["branch", "side"]);
+    let side = id(&repo, "side");
+    let file = repo.path.join("private.txt");
+    fs::write(&file, "private\n").unwrap();
+    let token = token(&repo);
+    let before = everything(&repo);
+    // Locked by another program (Windows) or unreadable (Unix).
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&file).is_ok() {
+            eprintln!("skipped: permissions do not apply (root)");
+            return;
+        }
+    }
+    let listed = list(&repo.path).expect("listing still works");
+    for token in [&token, &listed.token] {
+        let error = checkout(&repo.path, "refs/heads/side", &side, token).unwrap_err();
+        assert!(
+            error.contains("could not be checked")
+                && error.contains("private.txt")
+                && error.contains("Nothing was changed"),
+            "{error}"
+        );
+    }
+    #[cfg(windows)]
+    drop(lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(everything(&repo), before);
+}
+
 #[test]
 fn carries_local_changes_that_do_not_collide() {
     let repo = two_commits();
@@ -663,6 +813,78 @@ fn removes_the_new_branch_when_the_switch_fails() {
         error.contains("injected fault") && error.contains("Nothing was changed"),
         "{error}"
     );
+}
+
+#[test]
+fn keeps_the_new_branch_when_git_switched_but_its_outcome_was_lost() {
+    let repo = two_commits();
+    let old = id(&repo, "old");
+    let token = token(&repo);
+    let error = with_fault("switch-output", false, || {
+        create(&repo.path, "new", &old, &token)
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains("Switched to 'new'") && error.contains("injected fault"),
+        "{error}"
+    );
+    assert_eq!(on(&repo), "refs/heads/new");
+    assert_eq!(id(&repo, "HEAD"), old);
+}
+
+#[test]
+fn removes_the_new_branch_when_git_did_not_switch_and_its_outcome_was_lost() {
+    let repo = two_commits();
+    let old = id(&repo, "old");
+    repo.write("f.txt", "unstaged\n"); // Git refuses the switch to old
+    let token = token(&repo);
+    let error = refused(&repo, || {
+        with_fault("switch-output", false, || {
+            create(&repo.path, "new", &old, &token)
+        })
+        .unwrap()
+    });
+    assert!(
+        error.contains("injected fault") && error.contains("Nothing was changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn keeps_the_new_branch_when_head_cannot_be_read_after_the_switch() {
+    // Git switched.
+    let repo = two_commits();
+    let (old, main) = (id(&repo, "old"), id(&repo, "main"));
+    let error = with_fault("switch-head", false, || {
+        create(&repo.path, "new", &old, &token(&repo))
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains("Could not tell whether the switch to 'new' happened")
+            && error.contains("'new' was kept")
+            && !error.contains("Nothing was changed"),
+        "{error}"
+    );
+    assert_eq!(on(&repo), "refs/heads/new");
+    // Git refused (f.txt would be overwritten): the branch is kept all the same, as it cannot be told apart from a
+    // checked-out one; nothing else changed.
+    repo.write("f.txt", "unstaged\n");
+    let token = token(&repo);
+    let before = everything(&repo);
+    let error = with_fault("switch-head", false, || {
+        create(&repo.path, "other", &main, &token)
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains("'other' was kept") && !error.contains("Nothing was changed"),
+        "{error}"
+    );
+    assert_eq!(id(&repo, "refs/heads/other"), main);
+    repo.git(&["update-ref", "-d", "refs/heads/other"]);
+    assert_eq!(everything(&repo), before);
 }
 
 #[test]
