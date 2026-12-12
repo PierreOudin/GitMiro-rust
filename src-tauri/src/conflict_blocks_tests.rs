@@ -13,7 +13,7 @@ use std::{
 };
 
 /// A file name with its base, current and incoming content.
-type Sides<'a> = (
+pub(crate) type Sides<'a> = (
     &'a str,
     Option<&'a [u8]>,
     Option<&'a [u8]>,
@@ -22,7 +22,7 @@ type Sides<'a> = (
 
 /// Merges `incoming` into `current` over `base` for every file (`None`: absent on that side); `keep.txt` is a
 /// neighbour no side changes.
-fn conflicted(files: &[Sides]) -> TempRepo {
+pub(crate) fn conflicted(files: &[Sides]) -> TempRepo {
     let repo = TempRepo::new();
     let write_side = |side: usize| {
         for (name, base, current, incoming) in files {
@@ -112,24 +112,24 @@ fn blocks(choices: Vec<Option<BlockChoice>>) -> Resolution {
     Resolution::Blocks { choices }
 }
 
-fn stages(repo: &TempRepo, name: &str) -> String {
+pub(crate) fn stages(repo: &TempRepo, name: &str) -> String {
     repo.text(&["ls-files", "--stage", "--", name])
 }
 
 /// Everything a refused resolution must leave as it was. `ls-files`, `count-objects` and `--no-optional-locks status`
 /// never write the index, so its bytes compare exactly.
 #[derive(Debug, PartialEq)]
-struct State {
-    index: Vec<u8>,
-    stages: String,
-    objects: String,
-    files: BTreeMap<String, Vec<u8>>,
-    status: String,
+pub(crate) struct State {
+    pub(crate) index: Vec<u8>,
+    pub(crate) stages: String,
+    pub(crate) objects: String,
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
+    pub(crate) status: String,
     /// Every file in the backup folder, complete or not.
-    backups: Vec<String>,
+    pub(crate) backups: Vec<String>,
 }
 
-fn state(repo: &TempRepo) -> State {
+pub(crate) fn state(repo: &TempRepo) -> State {
     fn walk(dir: &Path, prefix: &str, files: &mut BTreeMap<String, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
@@ -194,7 +194,7 @@ fn refused(
     error
 }
 
-fn read(repo: &TempRepo, name: &str) -> Vec<u8> {
+pub(crate) fn read(repo: &TempRepo, name: &str) -> Vec<u8> {
     fs::read(repo.path.join(name)).unwrap()
 }
 
@@ -945,7 +945,7 @@ fn refuses_invalid_paths_and_files_not_in_conflict() {
 }
 
 /// Git's output in `root`, trimmed.
-fn git_text(root: &Path, args: &[&str]) -> String {
+pub(crate) fn git_text(root: &Path, args: &[&str]) -> String {
     let output = crate::git_command()
         .arg("-C")
         .arg(root)
@@ -957,14 +957,14 @@ fn git_text(root: &Path, args: &[&str]) -> String {
 }
 
 /// One backup as the documented procedure finds it: its description and its `.orig` file.
-struct Backup {
-    description: BTreeMap<String, String>,
-    original: PathBuf,
+pub(crate) struct Backup {
+    pub(crate) description: BTreeMap<String, String>,
+    pub(crate) original: PathBuf,
 }
 
 /// The documented restoration, step 1: the complete backups (a published `.txt`) of `path` in the Git directory of
 /// `root`, oldest first (names sort by time).
-fn backups_of(root: &Path, path: &[u8]) -> Vec<Backup> {
+pub(crate) fn backups_of(root: &Path, path: &[u8]) -> Vec<Backup> {
     let dir = PathBuf::from(git_text(
         root,
         &[
@@ -1019,13 +1019,13 @@ fn restore_to(root: &Path, backup: &Backup, to: &Path) {
 
 /// Step 3: whether the working tree file still holds what GitMiro wrote, the only case where putting the backup back
 /// in place loses nothing.
-fn unchanged_since_written(root: &Path, name: &str, backup: &Backup) -> bool {
+pub(crate) fn unchanged_since_written(root: &Path, name: &str, backup: &Backup) -> bool {
     git_text(root, &["hash-object", "--no-filters", "--", name])
         == backup.description["written-object"]
 }
 
 /// The backed up bytes of `name`, restored through the documented procedure into a temporary folder.
-fn restored(repo: &TempRepo, backup: &Backup) -> Vec<u8> {
+pub(crate) fn restored(repo: &TempRepo, backup: &Backup) -> Vec<u8> {
     let to = repo.path.join(".git/restored-for-test");
     restore_to(&repo.path, backup, &to);
     let bytes = fs::read(&to).unwrap();
@@ -1034,7 +1034,7 @@ fn restored(repo: &TempRepo, backup: &Backup) -> Vec<u8> {
 }
 
 /// Runs `run` with the injected fault; a simulated crash comes back as `Err`.
-fn with_fault<T>(
+pub(crate) fn with_fault<T>(
     point: &'static str,
     crash: bool,
     run: impl FnOnce() -> T,

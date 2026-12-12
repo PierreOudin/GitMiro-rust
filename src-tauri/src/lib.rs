@@ -17,6 +17,7 @@ use std::{
 use tauri::Manager;
 
 mod conflict_blocks;
+mod conflict_side;
 mod reveal;
 mod settings;
 
@@ -188,7 +189,7 @@ struct FileDiff {
     current: Option<ConflictVersion>,
     incoming: Option<ConflictVersion>,
     /// The diff header up to the first `@@` (full blob ids and modes); `apply_diff_selection` refuses a selection made
-    /// on another one. `None` for binary and conflict diffs.
+    /// on another one. For a conflict, the token `resolve_conflict_file` checks (GM-81). `None` for binary diffs.
     snapshot: Option<String>,
     /// Only for `Text` diffs; empty when Git printed something the parser does not take (a type change).
     hunks: Vec<Hunk>,
@@ -751,13 +752,6 @@ fn git_path_os_string(path_bytes: &[u8]) -> Result<OsString, String> {
     }
 }
 
-/// `git -C path args <path_bytes>`, failing like `run_ok`.
-fn git_on_path(path: &Path, args: &[&str], path_bytes: &[u8]) -> Result<Output, String> {
-    let mut command = git_in(path, args);
-    command.arg(git_path_os_string(path_bytes)?);
-    execute_ok(command, Collect::default())
-}
-
 fn is_gitlink(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
     Ok(conflict_stages(path, path_bytes)?
         .values()
@@ -829,56 +823,15 @@ fn has_conflict_stages(stages: &BTreeMap<u8, ConflictStage>) -> bool {
     stages.keys().any(|stage| *stage > 0)
 }
 
+/// Tests: keeps a side on the conflict as it reads now (the page sends the token of the diff it showed).
+#[cfg(test)]
 fn resolve_conflict_side(
     path: &Path,
     path_bytes: &[u8],
     side: ConflictSide,
 ) -> Result<RepositoryStatus, String> {
-    check_git_path(path_bytes)?;
-    let status = repository_status(path)?;
-    let stages = conflict_stages(path, path_bytes)?;
-    // A both-deleted (DD) conflict only has the base stage; resolving it removes the path.
-    if !has_conflict_stages(&stages)
-        || !status
-            .unstaged
-            .iter()
-            .any(|entry| entry.kind == StatusKind::Conflicting && entry.path_bytes == path_bytes)
-    {
-        return Err("The selected file is no longer in conflict".to_owned());
-    }
-    let stage = match side {
-        ConflictSide::Current => 2,
-        ConflictSide::Incoming => 3,
-    };
-    // shortcut: Git CLI has no conditional index transaction; the stages are checked again after each write.
-    let expected = stages.get(&stage).cloned();
-    let args = match (&expected, side) {
-        (Some(_), ConflictSide::Current) => ["--literal-pathspecs", "checkout", "--ours", "--"],
-        (Some(_), ConflictSide::Incoming) => ["--literal-pathspecs", "checkout", "--theirs", "--"],
-        (None, _) => ["--literal-pathspecs", "rm", "--force", "--"],
-    };
-    git_on_path(path, &args, path_bytes)?;
-    if let Some(expected) = expected {
-        if conflict_stages(path, path_bytes)?.get(&stage) != Some(&expected) {
-            return Err("Conflict changed while resolving; review the file again".to_owned());
-        }
-        git_on_path(path, &["--literal-pathspecs", "add", "--"], path_bytes)?;
-        let current_stages = conflict_stages(path, path_bytes)?;
-        if current_stages.len() != 1 || current_stages.get(&0) != Some(&expected) {
-            return Err("File changed while resolving; review its staged content".to_owned());
-        }
-    } else if !conflict_stages(path, path_bytes)?.is_empty() {
-        return Err("Index changed while resolving; review the file again".to_owned());
-    }
-    let status = repository_status(path)?;
-    if status
-        .unstaged
-        .iter()
-        .any(|entry| entry.path_bytes == path_bytes)
-    {
-        return Err("Worktree changed while resolving; review the file again".to_owned());
-    }
-    Ok(status)
+    let token = conflict_side::token(path, path_bytes)?;
+    conflict_side::keep_side(path, path_bytes, side, &token)
 }
 
 fn conflict_versions(
@@ -948,7 +901,7 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
             patch: None,
             current: Some(current),
             incoming: Some(incoming),
-            snapshot: None,
+            snapshot: Some(conflict_side::token(path, path_bytes)?),
             hunks: Vec::new(),
         });
     }
@@ -2250,18 +2203,21 @@ async fn get_file_diff(
 }
 
 #[tauri::command]
+/// Keeps one side of a conflicting file and stages it, unless the conflict no longer reads as it did for `token`
+/// (the conflict diff's `snapshot`); what stood at the path is moved to the backup folder first (GM-81).
 async fn resolve_conflict_file(
     state: tauri::State<'_, AppState>,
     path: String,
     path_bytes: Vec<u8>,
     side: ConflictSide,
+    token: String,
 ) -> Result<RepositoryStatus, String> {
     in_open_repository(
         state,
         path,
         true,
         "Could not resolve conflict",
-        move |root| resolve_conflict_side(root, &path_bytes, side),
+        move |root| conflict_side::keep_side(root, &path_bytes, side, &token),
     )
     .await
 }

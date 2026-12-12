@@ -56,12 +56,16 @@ type CommitMetadata = {
 type RepositoryStatus = { staged: StatusEntry[]; unstaged: StatusEntry[]; truncated: boolean; merging: boolean };
 type StatusEntry = { path: string; path_bytes: number[]; kind: "added" | "modified" | "removed" | "conflicting" };
 type ConflictVersion = { kind: "text" | "binary" | "submodule" | "deleted" | "tooLarge"; content: string | null };
+type Side = "current" | "incoming";
+/** A Keep current / Keep incoming waiting for its confirmation, with the token of the conflict as it was shown. */
+type KeepSide = { path: string; pathBytes: number[]; side: Side; version: ConflictVersion; token: string };
 type FileDiff = {
   kind: "text" | "binary" | "submodule" | "conflict";
   patch: string | null;
   current: ConflictVersion | null;
   incoming: ConflictVersion | null;
-  /** The diff header (blob ids, modes) that `apply_diff_selection` checks; `null` for binary and conflict diffs. */
+  /** The diff header (blob ids, modes) that `apply_diff_selection` checks; for a conflict, the snapshot token that
+   * `resolve_conflict_file` checks (GM-81); `null` for binary diffs. */
   snapshot: string | null;
   hunks: Hunk[];
 };
@@ -322,6 +326,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const repositoryPathRef = useRef<string | null>(null);
   const fileDiffRef = useRef<FileDiff | null>(null);
   const identityOpenerRef = useRef<HTMLElement | null>(null);
+  const [keepSide, setKeepSide] = useState<KeepSide | null>(null);
+  const keepSideOpenerRef = useRef<HTMLElement | null>(null);
   const themeOpenerRef = useRef<HTMLElement | null>(null);
   const cloneOpenerRef = useRef<HTMLElement | null>(null);
   const cloningRef = useRef(false);
@@ -914,15 +920,27 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     }
   }
 
-  function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
+  // GM-81: keeps the confirmed side. Rust refuses it, changing nothing, when the conflict changed since the diff the
+  // dialog was opened on; the error stays on the diff, with Reload diff.
+  function resolveConflict({ path, pathBytes, side, token }: KeepSide) {
+    setKeepSide(null);
     void changeStatus(
       "resolve_conflict_file",
-      { side },
+      { side, token },
       pathBytes,
       "staged",
-      ["Resolving the conflict…", `Conflict resolved with the ${side} side and staged`],
+      [
+        `Keeping the ${side} side of ${path}…`,
+        `Conflict of ${path} resolved with the ${side} side and staged. Any previous content is backed up in gitmiro/conflict-backups in the Git folder`,
+      ],
       () => document.getElementById("commit-message"), // the Keep buttons are replaced
-      { onDone: () => conflictDraftsRef.current.delete(pathBytes.join(",")) },
+      {
+        onDone: () => conflictDraftsRef.current.delete(pathBytes.join(",")),
+        onError: (message) => {
+          setDiffError(message);
+          focusTargetRef.current = () => document.querySelector<HTMLElement>(".file-diff-error button");
+        },
+      },
     );
   }
 
@@ -1062,8 +1080,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                     <div className="conflict-view">
                       <p className="muted conflict-note" role="status">
                         {conflictBlocks?.status === "ready"
-                          ? "Keep a complete side to resolve and stage this file at once, or resolve it block by block below."
-                          : "Choose a complete side to resolve and stage this file."}
+                          ? "Keep a complete side to resolve and stage this file, or resolve it block by block below."
+                          : "Keep a complete side to resolve and stage this file."}
                       </p>
                       <div className="conflict-preview">
                         {(["current", "incoming"] as const).map((side) => {
@@ -1077,8 +1095,11 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                                 <button
                                   className="button button-secondary"
                                   type="button"
-                                  onClick={() => void resolveConflict(selectedDiff.pathBytes, side)}
-                                  disabled={changingStatus || committing}
+                                  onClick={(event) => {
+                                    keepSideOpenerRef.current = event.currentTarget;
+                                    setKeepSide({ path: selectedDiff.path, pathBytes: selectedDiff.pathBytes, side, version, token: fileDiff.snapshot ?? "" });
+                                  }}
+                                  disabled={changingStatus || committing || !fileDiff.snapshot}
                                 >
                                   {version.kind === "deleted" ? `Keep ${side} (delete)` : `Keep ${side}`}
                                 </button>
@@ -1391,6 +1412,28 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
             )}
           </section>
         </section>
+      )}
+      {keepSide && (
+        // Modal, opened on Cancel; Escape presses Cancel (key handler above). Nothing is written before the confirmation.
+        <dialog className="dialog" aria-labelledby="keep-side-title" aria-describedby="keep-side-body" ref={showModal}>
+          <h2 id="keep-side-title">Keep the {keepSide.side} side?</h2>
+          <div id="keep-side-body" className="conflict-confirm">
+            <p>
+              {keepSide.version.kind === "deleted" ? <>The {keepSide.side} side deleted <code>{keepSide.path}</code>: GitMiro deletes it from the working tree.</>
+                : keepSide.version.kind === "submodule" ? <>GitMiro keeps submodule commit <code>{keepSide.version.content}</code> for <code>{keepSide.path}</code>. The submodule's folder is not changed.</>
+                  : <>GitMiro replaces <code>{keepSide.path}</code> in the working tree with its {keepSide.side} version.</>}
+            </p>
+            <p>The result is then staged: the conflict is resolved in the index, ready to commit.</p>
+            <p className="muted">Nothing is changed if the file or its index entries changed since the conflict was loaded.
+              {keepSide.version.kind !== "submodule" && <> Whatever the working tree holds at this path now, including edits made by hand, is first moved to the Git folder (<code>gitmiro/conflict-backups</code>), where it can be restored.</>}</p>
+          </div>
+          <footer>
+            <button className="button button-secondary" type="button" data-cancel autoFocus onClick={() => closeDialog(setKeepSide, keepSideOpenerRef)}>Cancel</button>
+            <button className="button button-primary" type="button" onClick={() => resolveConflict(keepSide)}>
+              {keepSide.version.kind === "deleted" ? "Delete and stage" : `Keep ${keepSide.side} and stage`}
+            </button>
+          </footer>
+        </dialog>
       )}
       {identityPrompt && (
         // A modal <dialog>: the page behind is inert and Tab never reaches it. Escape is handled with the other keys.

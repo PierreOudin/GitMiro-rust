@@ -31,7 +31,7 @@ use std::{
 const MAX_SIDE_BYTES: usize = MAX_GIT_STDOUT_BYTES;
 /// The working tree file usually holds both sides and the markers.
 const MAX_WORKTREE_BYTES: usize = 4 * MAX_SIDE_BYTES;
-const STALE: &str = "The conflict changed since it was shown (file content, index or attributes). Nothing was \
+pub(crate) const STALE: &str = "The conflict changed since it was shown (file content, index or attributes). Nothing was \
                      written; reload the conflict";
 /// Attributes that change how Git reads or writes this file; all of them are part of the snapshot.
 const ATTRIBUTES: [&str; 6] = [
@@ -185,7 +185,7 @@ pub(crate) fn apply(
                     write the file only, then stage it"
             .to_owned());
     }
-    let lock = IndexLock::acquire(root)?;
+    let mut lock = IndexLock::acquire(root)?;
     // No other Git can write the index while the lock is held: these are the stages the page showed.
     if index_stages(root, path_bytes, None)? != conflict.stages {
         return Err(STALE.to_owned());
@@ -196,12 +196,27 @@ pub(crate) fn apply(
     let on_disk = checkout_form(root, path_bytes, &blob)?;
     // The file's bytes, possibly edited by hand before the conflict was shown, are kept before anything is replaced:
     // described now, saved from the bytes read again through the opened (on Windows, locked) handle.
-    let backup = Backup::prepare(root, path_bytes, &conflict.worktree, &on_disk, stage)?;
+    let backup = Backup::prepare(
+        root,
+        path_bytes,
+        &format!(
+            "size {}\nobject {}\nwritten-object {}\naction {}\n",
+            conflict.worktree.len(),
+            object_id(root, &conflict.worktree, false)?,
+            object_id(root, &on_disk, false)?,
+            if stage {
+                "write-and-stage"
+            } else {
+                "write-only"
+            }
+        ),
+    )?;
     let (handle, original) = open_checked(&conflict.file, &conflict.worktree)?;
     let backup = backup.save(&original)?;
     write_over(handle, &original, &on_disk, &blob, &backup)?;
     if stage {
-        lock.commit(root, path_bytes, &conflict.mode, &blob)
+        lock.stage(root, path_bytes, Some((&conflict.mode, &blob)))
+            .and_then(|_| lock.commit())
             .map_err(|error| {
                 format!(
                     "The resolution was written to the file but not staged: {error}. Its previous content is backed \
@@ -304,11 +319,11 @@ fn read_conflict(root: &Path, path_bytes: &[u8]) -> Checked<Conflict> {
         );
     }
     let token = snapshot_token(
+        "gm80-v1",
         root,
         path_bytes,
         &stages,
-        &object_id(root, &worktree, false)?,
-        &worktree,
+        &format!("{} {}", worktree.len(), object_id(root, &worktree, false)?),
         &attributes,
     );
     Ok(Ok(Conflict {
@@ -321,18 +336,18 @@ fn read_conflict(root: &Path, path_bytes: &[u8]) -> Checked<Conflict> {
     }))
 }
 
-/// Everything the resolution depends on, as plain text: the repository, the path, every stage's mode and object id,
-/// the working tree file's size and object id, and the attributes Git reads or writes it with.
-fn snapshot_token(
+/// Everything a resolution depends on, as plain text: the repository, the path, every stage's mode and object id,
+/// the working tree entry (GM-80: the file's size and object id) and the attributes Git reads or writes it with.
+pub(crate) fn snapshot_token(
+    version: &str,
     root: &Path,
     path_bytes: &[u8],
     stages: &BTreeMap<u8, ConflictStage>,
-    worktree_id: &str,
-    worktree: &[u8],
+    worktree: &str,
     attributes: &[(String, String)],
 ) -> String {
     use std::fmt::Write as _;
-    let mut token = format!("gm80-v1\nroot {}\npath ", root.display());
+    let mut token = format!("{version}\nroot {}\npath ", root.display());
     for byte in path_bytes {
         write!(token, "{byte:02x}").unwrap();
     }
@@ -348,7 +363,7 @@ fn snapshot_token(
         }
         .unwrap();
     }
-    write!(token, "\nworktree {} {worktree_id}", worktree.len()).unwrap();
+    write!(token, "\nworktree {worktree}").unwrap();
     for (name, value) in attributes {
         write!(token, "\nattr {name} {value}").unwrap();
     }
@@ -387,11 +402,13 @@ fn attributes(root: &Path, path_bytes: &[u8]) -> Result<Vec<(String, String)>, S
     // path NUL attribute NUL value NUL, once per attribute.
     let fields: Vec<_> = output.stdout.split(|byte| *byte == 0).collect();
     let attributes: Vec<_> = fields
-        .chunks_exact(3)
-        .map(|field| {
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[_, name, value]| {
             (
-                String::from_utf8_lossy(field[1]).into_owned(),
-                String::from_utf8_lossy(field[2]).into_owned(),
+                String::from_utf8_lossy(name).into_owned(),
+                String::from_utf8_lossy(value).into_owned(),
             )
         })
         .collect();
@@ -424,7 +441,7 @@ fn read_blob(root: &Path, object_id: &[u8]) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// The object id of `bytes` as a blob, taken as they are (no filter); `write` also stores the blob.
-fn object_id(root: &Path, bytes: &[u8], write: bool) -> Result<String, String> {
+pub(crate) fn object_id(root: &Path, bytes: &[u8], write: bool) -> Result<String, String> {
     let args: &[&str] = if write {
         &["hash-object", "-w", "--no-filters", "--stdin"]
     } else {
@@ -443,7 +460,7 @@ fn object_id(root: &Path, bytes: &[u8], write: bool) -> Result<String, String> {
     Ok(id)
 }
 
-fn split_index(root: &Path) -> Result<bool, String> {
+pub(crate) fn split_index(root: &Path) -> Result<bool, String> {
     let output = execute_ok(
         git_in(root, &["rev-parse", "--shared-index-path"]),
         Collect::default(),
@@ -806,7 +823,7 @@ pub(crate) fn conflict_marker_line(bytes: &[u8]) -> Option<usize> {
         .split(|byte| *byte == b'\n')
         .position(|line| {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            [b'<', b'|', b'>'].iter().any(|marker| {
+            b"<|>".iter().any(|marker| {
                 let run = line.iter().take_while(|byte| *byte == marker).count();
                 run >= 7 && matches!(line.get(run), None | Some(b' ' | b'\t'))
             })
@@ -905,23 +922,19 @@ fn write_over(
 /// linked worktree), never in the working tree, so Git never lists, tracks or stages them. Kept until deleted by hand.
 const BACKUP_DIR: &str = "gitmiro/conflict-backups";
 
-/// A backup of the working tree file: described before the file is opened (every Git call is made then), saved once
-/// the bytes read from the opened file are checked, so only file writes stand between the check and the write.
-struct Backup {
-    dir: PathBuf,
-    id: String,
-    description: String,
+/// A backup of the working tree entry: described before the file is opened (every Git call is made then), saved once
+/// the bytes read from the opened file are checked, so only file writes stand between the check and the write. The
+/// whole-side resolution (`conflict_side.rs`) moves the entry in instead of copying its bytes.
+pub(crate) struct Backup {
+    pub(crate) dir: PathBuf,
+    pub(crate) id: String,
+    pub(crate) description: String,
 }
 
 impl Backup {
-    /// Creates the folder and describes the backup of `original` (the checked bytes), to be replaced by `written`.
-    fn prepare(
-        root: &Path,
-        path_bytes: &[u8],
-        original: &[u8],
-        written: &[u8],
-        stage: bool,
-    ) -> Result<Self, String> {
+    /// Creates the folder and starts the description; `details` (`key value` lines) describe the entry backed up and
+    /// what replaces it.
+    pub(crate) fn prepare(root: &Path, path_bytes: &[u8], details: &str) -> Result<Self, String> {
         use std::fmt::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -945,19 +958,8 @@ impl Backup {
         for byte in path_bytes {
             write!(description, "{byte:02x}").unwrap();
         }
-        write!(
-            description,
-            "\nsize {}\nobject {}\nwritten-object {}\naction {}\n",
-            original.len(),
-            object_id(root, original, false)?,
-            object_id(root, written, false)?,
-            if stage {
-                "write-and-stage"
-            } else {
-                "write-only"
-            }
-        )
-        .unwrap();
+        description.push('\n');
+        description.push_str(details);
         Ok(Self {
             dir,
             id,
@@ -1036,7 +1038,7 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 
 /// Creates `dir/name` holding `bytes`, never replacing a file (see `back_up`). The temporary file is removed on success
 /// and failure alike; only a crash leaves it, never under the published name.
-fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temporary = dir.join(format!("{name}.tmp"));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -1092,7 +1094,7 @@ thread_local! {
 }
 
 /// A deterministic failure point for tests; nothing outside them.
-fn fault(point: &'static str) -> io::Result<()> {
+pub(crate) fn fault(point: &'static str) -> io::Result<()> {
     #[cfg(test)]
     if let Some((at, crash)) = FAULT.get()
         && at == point
@@ -1106,14 +1108,14 @@ fn fault(point: &'static str) -> io::Result<()> {
 
 /// Git's `index.lock`, created exclusively as Git creates it: while it exists, no other Git process writes the index.
 /// Dropping it removes the lock (and the working copy of the index) unless `commit` made the copy the index.
-struct IndexLock {
+pub(crate) struct IndexLock {
     index: PathBuf,
     lock: PathBuf,
     copy: Option<PathBuf>,
 }
 
 impl IndexLock {
-    fn acquire(root: &Path) -> Result<Self, String> {
+    pub(crate) fn acquire(root: &Path) -> Result<Self, String> {
         let index = git_path(root, "index")?;
         let mut lock = index.clone().into_os_string();
         lock.push(".lock");
@@ -1129,47 +1131,64 @@ impl IndexLock {
         }
     }
 
-    /// Makes `blob` the only (stage 0) entry of the path: Git writes it into a copy of the index, the copy is
-    /// checked, then renamed over the index while the lock is still held.
-    fn commit(
-        mut self,
+    /// In a copy of the index, makes `entry` (mode, object id) the only (stage 0) entry of the path, or with `None`
+    /// removes every entry of the path; checks the copy and returns its path. The index itself is unchanged.
+    pub(crate) fn stage(
+        &mut self,
         root: &Path,
         path_bytes: &[u8],
-        mode: &[u8],
-        blob: &str,
-    ) -> Result<(), String> {
+        entry: Option<(&[u8], &str)>,
+    ) -> Result<PathBuf, String> {
         let mut copy = self.index.clone().into_os_string();
         copy.push(format!(".gitmiro-{}", std::process::id()));
         let copy = PathBuf::from(copy);
         self.copy = Some(copy.clone());
         fs::copy(&self.index, &copy)
             .map_err(|error| format!("Could not copy the index: {}", error.kind()))?;
-        let mut entry = [mode, b" ", blob.as_bytes(), b"\t", path_bytes].concat();
-        entry.push(0);
+        // Mode 0 removes the path (every stage); the object id is then ignored.
+        let (mode, blob) = entry.unwrap_or((b"0", "0000000000000000000000000000000000000000"));
+        let mut info = [mode, b" ", blob.as_bytes(), b"\t", path_bytes].concat();
+        info.push(0);
         let mut command = git_in(root, &["update-index", "-z", "--index-info"]);
         command.env("GIT_INDEX_FILE", &copy);
         execute_ok(
             command,
             Collect {
-                input: Some(&entry),
+                input: Some(&info),
                 ..Collect::default()
             },
         )?;
-        let expected = BTreeMap::from([(
-            0,
-            ConflictStage {
-                mode: mode.to_vec(),
-                object_id: blob.as_bytes().to_vec(),
-            },
-        )]);
+        let expected: BTreeMap<_, _> = entry
+            .map(|(mode, blob)| {
+                (
+                    0,
+                    ConflictStage {
+                        mode: mode.to_vec(),
+                        object_id: blob.as_bytes().to_vec(),
+                    },
+                )
+            })
+            .into_iter()
+            .collect();
         if index_stages(root, path_bytes, Some(&copy))? != expected {
             return Err("Git did not stage the resolution as expected".to_owned());
         }
-        fault("stage").map_err(|error| error.to_string())?;
-        fs::rename(&copy, &self.index)
-            .map_err(|error| format!("Could not replace the index: {}", error.kind()))?;
-        self.copy = None;
-        Ok(())
+        Ok(copy)
+    }
+
+    /// Renames the copy `stage` made over the index while the lock is still held.
+    pub(crate) fn commit(mut self) -> Result<(), String> {
+        let copy = self.copy.take().expect("stage runs before commit");
+        let renamed = fault("stage")
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                fs::rename(&copy, &self.index)
+                    .map_err(|error| format!("Could not replace the index: {}", error.kind()))
+            });
+        if renamed.is_err() {
+            self.copy = Some(copy);
+        }
+        renamed
     }
 }
 
@@ -1184,4 +1203,4 @@ impl Drop for IndexLock {
 
 #[cfg(test)]
 #[path = "conflict_blocks_tests.rs"]
-mod tests;
+pub(crate) mod tests;
