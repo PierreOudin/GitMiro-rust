@@ -55,8 +55,8 @@ ids, the modes and the paths, but not the current bytes of a file that is alread
 it again left the token unchanged. The fingerprint adds, for every untracked file and every tracked file whose
 working tree copy differs from the index (`.M`, `.T`, `.A` intent-to-add), in status order:
 
-- the raw path bytes and the type: regular file, symbolic link (its target, from `read_link`, never followed) or
-  folder (a submodule or nested repository, whose content Git does not look into and a switch does not touch);
+- the raw path bytes and the type: regular file, symbolic link (the raw bytes of its target, from `read_link` and
+  `as_encoded_bytes`, never followed nor made UTF-8: `display()` showed `x\xfd` and `x\xfe` alike) or folder (a submodule or nested repository, whose content Git does not look into and a switch does not touch);
 - for a regular file, the executable bit (Unix; Windows has none) and the object id of its bytes, from
   `git hash-object --no-filters --stdin-paths`: raw bytes (no clean filter, no CRLF conversion, no command run),
   nothing written, no index refresh. Every path is C-quoted on the way in, so a name with a newline, a trailing CR or
@@ -185,6 +185,10 @@ Added by the validation fixes:
   carries the latest bytes. With the token made of the status only, this test fails (the checkout goes through).
 - Unix only (`..._when_a_link_a_mode_or_an_odd_name_changed`): untracked dangling symbolic link retargeted, executable
   bit set on an untracked file, file named `"quoted<LF>name<CR>` edited; same assertions.
+- Unix only (`..._when_a_non_utf8_link_target_changed`, from the second validation of `2e9419bc`): a tracked link
+  already `.M` and an untracked link retargeted from `x\xfd` to `x\xfe` (same lossy text); same status, new token,
+  old confirmation refused. It failed on `2e9419bc` (same token). Every `stale_after` case now also asserts that the
+  token changed, and the shared test oracle compares link targets as raw bytes (it used `to_string_lossy`).
 - Unverifiable (`refuses_when_the_local_changes_cannot_be_read`): an untracked file locked with no sharing (Windows)
   or with mode 000 (Unix, run as a regular user): listing works, both the old and the new token are refused with
   "could not be checked", nothing changed once the file is released.
@@ -193,8 +197,9 @@ Added by the validation fixes:
   `switch-head` (HEAD unreadable after Git) keeps the branch in both cases, never says "Nothing was changed", and
   changes nothing else.
 
-Count: `branches_tests.rs` held 26 `#[test]` at `c627d1ef` (the first report said 27 by mistake); it now holds 32,
-of which 31 run on Windows (one is Unix only).
+Count: `branches_tests.rs` held 26 `#[test]` at `c627d1ef` (the first report said 27 by mistake); it now holds 33,
+of which 31 run on Windows (two are Unix only).
 
 Run on Windows 11 (Git 2.51.0.windows.1) and WSL Ubuntu (Git 2.43.0, clone `~/gm87`): `cargo fmt --check`,
-`cargo clippy --all-targets -- -D warnings`, `cargo test` = 183 passed, 1 ignored (pre-existing) on both.
+`cargo clippy --all-targets -- -D warnings`, `cargo test` = 183 passed on Windows, 184 on WSL, 1 ignored
+(pre-existing) on both.

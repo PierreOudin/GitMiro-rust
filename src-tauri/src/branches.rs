@@ -198,8 +198,11 @@ fn fingerprint(root: &Path, status: &[u8]) -> Result<Vec<u8>, String> {
         let metadata = fs::symlink_metadata(&file).map_err(unreadable)?;
         let kind = metadata.file_type();
         let description = if kind.is_symlink() {
+            // The target's own bytes: display() or a UTF-8 conversion maps different non-UTF-8 targets to one text.
             let target = fs::read_link(&file).map_err(unreadable)?;
-            format!("link {}", target.display()).into_bytes()
+            let mut description = b"link ".to_vec();
+            description.extend_from_slice(target.as_os_str().as_encoded_bytes());
+            description
         } else if kind.is_dir() {
             // A submodule or a nested repository: Git does not look inside it, nor does a switch.
             b"dir".to_vec()

@@ -498,7 +498,8 @@ fn porcelain(repo: &TempRepo) -> Vec<u8> {
     .stdout
 }
 
-/// Requires `change` to leave the status as it was, and a confirmation shown before it to be refused as stale.
+/// Requires `change` to leave the status as it was but not the token, and a confirmation shown before it to be refused
+/// as stale.
 fn stale_after(repo: &TempRepo, what: &str, change: impl FnOnce()) {
     let side = id(repo, "side");
     let token = token(repo);
@@ -509,6 +510,7 @@ fn stale_after(repo: &TempRepo, what: &str, change: impl FnOnce()) {
         status,
         "{what}: the status does not show it"
     );
+    assert_ne!(self::token(repo), token, "{what}: the token shows it");
     let error = refused(repo, || {
         checkout(&repo.path, "refs/heads/side", &side, &token)
     });
@@ -573,6 +575,37 @@ fn refuses_a_stale_snapshot_when_a_link_a_mode_or_an_odd_name_changed() {
     checkout(&repo.path, "refs/heads/side", &side, &token(&repo)).unwrap();
     assert_eq!(fs::read_link(&link).unwrap().to_str(), Some("bbbb"));
     assert_eq!(fs::read_to_string(repo.path.join(odd)).unwrap(), "odd B\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_stale_snapshot_when_a_non_utf8_link_target_changed() {
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+    let repo = two_commits();
+    symlink("committed", repo.path.join("tracked")).unwrap();
+    repo.git(&["add", "tracked"]);
+    repo.git(&["commit", "--quiet", "-m", "link"]);
+    repo.git(&["branch", "side"]);
+    // Two targets that read the same once made UTF-8 (`x\u{fffd}`).
+    let target = |byte: u8| OsStr::from_bytes(&[b'x', byte]).to_owned();
+    assert_eq!(
+        target(0xfd).to_string_lossy(),
+        target(0xfe).to_string_lossy()
+    );
+    let retarget = |name: &str, byte: u8| {
+        let link = repo.path.join(name);
+        let _ = fs::remove_file(&link);
+        symlink(target(byte), &link).unwrap();
+    };
+    retarget("tracked", 0xfd); // already modified: `.M`
+    retarget("untracked", 0xfd);
+    for name in ["tracked", "untracked"] {
+        stale_after(&repo, name, || retarget(name, 0xfe));
+        assert_eq!(fs::read_link(repo.path.join(name)).unwrap(), target(0xfe));
+    }
 }
 
 #[test]

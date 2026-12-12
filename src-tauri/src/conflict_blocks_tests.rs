@@ -144,9 +144,8 @@ pub(crate) fn state(repo: &TempRepo) -> State {
                     name,
                     fs::read_link(entry.path())
                         .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                        .into_bytes(),
+                        .into_os_string()
+                        .into_encoded_bytes(),
                 );
             } else {
                 files.insert(name, fs::read(entry.path()).unwrap());
