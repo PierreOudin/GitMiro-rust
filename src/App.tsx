@@ -613,7 +613,6 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       showSummary(updated);
       setActivity(`${amending ? "Amended" : "Committed"} ${updated.history_head?.slice(0, 7) ?? ""} on ${updated.branch}`);
       setCommitMessage(updated.commit.draft);
-      setIsAmend(false);
       setIdentityPrompt(null);
       void loadBranches(targetPath); // the branch moved: its ahead/behind did too
     } catch (error) {
@@ -634,6 +633,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   // history filter while its reference still exists, and the open diff, which follows its file.
   function showSummary(updated: RepositorySummary) {
     setRepository(updated);
+    // An amend targets the HEAD commit it was ticked on: a branch action may have moved HEAD to another one.
+    setIsAmend(false);
     // The history and status were replaced: earlier errors no longer apply either.
     resetHistoryPaging();
     setError(null);

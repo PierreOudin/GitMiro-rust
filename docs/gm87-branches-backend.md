@@ -103,13 +103,16 @@ Checked under the mutex, in order:
    control characters, or not printed back unchanged by `git check-ref-format --branch` (so `@{-1}` is refused, not
    expanded). Collisions with any local branch, and with the unborn HEAD's branch: same name ignoring case (one ref
    file on Windows/macOS; applied on Linux too, conservatively) and folder/file clashes (`feature` vs `feature/x`).
+   Settings already present under the new name (`branch.<name>.*`, any key, any config file: left by an earlier
+   branch) are refused too, as for a rename (GM-88): the new branch would take them over (GM-90).
 5. Start commit (`create_branch`): a full object id that `rev-parse --verify <id>^{commit}` returns unchanged (an
    abbreviated or SHA-1-sized prefix in a SHA-256 repository is refused).
 6. Worktrees: a branch checked out in another worktree is refused (from `%(worktreepath)`, compared canonically).
 7. Detached HEAD: leaving it is refused when its commits are on no branch, tag or remote-tracking ref (they would
    survive only in the reflog, which GitMiro does not show). Creating a branch on HEAD itself is allowed.
 
-Then Git: `git switch --no-overwrite-ignore --no-guess <name>`. Never `--force`, `--discard-changes`, `--merge`,
+Then Git: `git switch --no-overwrite-ignore --no-guess -- <name>` (`--`: a listed ref such as `refs/heads/--orphan=x`
+is valid and would otherwise be read as an option; GM-90). Never `--force`, `--discard-changes`, `--merge`,
 `-C`, `-B`, `reset`, stash or fetch. Git itself carries local changes that do not collide (staged and unstaged, as
 Kotlin/JGit did) and refuses changes or untracked files it would overwrite. `--no-overwrite-ignore` also refuses
 overwriting an ignored file, which plain `git switch` replaces silently (verified on Git 2.51: an ignored
@@ -141,7 +144,8 @@ There is no transaction across Git commands; what can happen is reported, never 
   'x', but Git reported an error afterwards"; the branch is kept (tested).
 - Tracking: the upstream is set after the switch (`git branch --set-upstream-to`). If that fails: "Switched to the new
   branch 'x', but its upstream could not be set" (tested by fault injection); the branch has no upstream, which GM-88
-  can set.
+  can set. A switch that happened but reported an error (failing `post-checkout` hook) still gets its upstream, and the
+  error says so ("Its upstream was set to 'origin/x'"; GM-90).
 - After success, HEAD must be on the branch at the expected id; otherwise an error names where it is (another program
   moved the ref in between).
 
@@ -196,6 +200,12 @@ Added by the validation fixes:
   its outcome is lost) keeps the branch when Git switched, and removes it with "Nothing was changed" when Git refused;
   `switch-head` (HEAD unreadable after Git) keeps the branch in both cases, never says "Nothing was changed", and
   changes nothing else.
+
+Added by the US5.3 Code Review (GM-90): `checks_out_a_branch_whose_name_reads_as_an_option` (`--orphan=x`,
+`--detach`, `-cfoo`: switched to, no branch created, files unchanged),
+`sets_the_upstream_when_the_switch_happened_before_git_failed` and
+`refuses_creating_a_branch_onto_settings_left_for_its_name` (create and create from a remote branch). Each fails with
+its fix removed (checked on Windows).
 
 Count: `branches_tests.rs` held 26 `#[test]` at `c627d1ef` (the first report said 27 by mistake); it now holds 33,
 of which 31 run on Windows (two are Unix only).

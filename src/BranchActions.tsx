@@ -10,6 +10,7 @@ import {
   aheadBehindText,
   branchActions,
   configText,
+  hasConfig,
   shortId,
   trackingText,
   upstreamTargets,
@@ -101,7 +102,7 @@ function upstreamText(branch: Branch) {
       ? `${branch.upstream.name}, which no longer exists`
       : `${branch.upstream.name} (${aheadBehindText(branch.upstream)})`;
   }
-  return branch.config.remote !== null || branch.config.merge !== null ? `not mappable: ${configText(branch)}` : "none";
+  return hasConfig(branch) ? `not mappable: ${configText(branch)}` : "none";
 }
 
 /** Every branch confirmation. Nothing runs before the confirm button; Cancel has the focus first and Escape presses
@@ -168,7 +169,7 @@ export function BranchDialog({ prompt, busy, progress, onChange, onCancel, onCon
               </>}
               {(action === "upstream" || action === "unupstream") && branch && <>
                 <p>Current upstream of <code>{branch.name}</code>: {upstreamText(branch)}.</p>
-                {branch.upstream && (branch.config.remote !== null || branch.config.merge !== null)
+                {branch.upstream && hasConfig(branch)
                   && <p className="muted">{configText(branch)}</p>}
                 <p>{action === "upstream"
                   ? "Only its upstream settings change: no branch is fetched, pushed, created or switched."

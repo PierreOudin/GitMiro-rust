@@ -85,7 +85,8 @@ Refused when:
   with the moved ones (`branch.new-side.rebase` then reads `false` and `true`; reproduced on Git 2.47 by the
   independent validation, 2.51 here), and entries of the global or system file would apply to the renamed branch. The
   message lists each key with its scope and gives `git config --remove-section branch.<new>` for the repository's own;
-  those of other files are the user's to change;
+  those of other files are the user's to change (since GM-90 this check is shared with create and create from a
+  remote branch, which a new branch would otherwise inherit);
 - the branch is unborn (it has no ref, so it is "no longer exists").
 
 Never `-M` (no overwrite). Git moves the ref, its reflog (old entries kept, a rename entry appended) and the

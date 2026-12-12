@@ -5,6 +5,7 @@
 // usage: node docs/gm89/e2e-branches.mjs <exe> <shotsDir>
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { createWorkDir } from "./e2e-workdir.mjs";
 
@@ -79,7 +80,15 @@ const state = () => JSON.stringify({
   worktree: run(worktree, "status", "--porcelain=v2") + readFileSync(join(worktree, "notes.txt"), "utf8"),
 });
 
-const PORT = 9227;
+// A port the system just gave as free, not a fixed one: never attach to another app's DevTools (another run, another
+// WebView2 app). ponytail: freed before WebView2 binds it, a tiny race; the run then fails with "no DevTools page".
+const PORT = await new Promise((resolve, reject) => {
+  const server = createServer().once("error", reject).listen(0, "127.0.0.1", () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+console.log(`DevTools port: ${PORT}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -300,13 +309,16 @@ try {
   await ev("document.getElementById('branch-cancel').click()");
   await closed();
 
-  // Create from HEAD; a double click on confirm sends one action.
+  // Create from HEAD; a double click on confirm sends one action. Amend, ticked on the old HEAD, does not carry over.
+  await ev("document.querySelector('.amend-option input').click()");
+  check("amend ticked before the branch action", await waitFor("document.querySelector('.amend-option input').checked"));
   await ev("document.querySelector('.branch-head button').click()");
   check("New branch opens from HEAD", await waitFor(dialogReady) && (await text("#branch-body")).includes(`starts at HEAD (topic) at ${id("topic").slice(0, 7)}`) && (await text("#branch-body")).includes("becomes the current branch"));
   await typeName("created");
   await ev(`const b=${confirmButton}; b.click(); b.click();`);
   check("created and switched, once", await waitFor("document.querySelector('.titlebar [role=status]').textContent === 'Created created and switched to it'") && head() === "created");
   check("no error from the second click", await closed() && (await ev("return document.querySelectorAll('[role=alert]').length")) === 0);
+  check("amend unticked after the branch action", await waitFor("!document.querySelector('.amend-option input').checked"));
 
   // Track by double click on the remote branch.
   await ev(`${item("origin/feature/x")}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);

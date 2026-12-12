@@ -38,7 +38,7 @@ export const ACTION_LABELS: Record<BranchAction, string> = {
 
 export const shortId = (id: string) => id.slice(0, 7);
 const isRemote = (branch: Branch) => branch.refname.startsWith("refs/remotes/");
-const hasConfig = ({ config }: Branch) => config.remote !== null || config.merge !== null;
+export const hasConfig = ({ config }: Branch) => config.remote !== null || config.merge !== null;
 
 export function headText(head: Head) {
   if (head.state === "attached") return `On ${head.name} at ${shortId(head.id)}`;
@@ -125,7 +125,7 @@ export function upstreamTargets(branches: Branches, branch: Branch): Branch[] {
 export function defaultUpstream(branches: Branches, branch: Branch): string {
   const targets = upstreamTargets(branches, branch);
   return (targets.find((target) => target.refname === branch.upstream?.refname)
-    ?? targets.find((target) => isRemote(target) && target.name.endsWith(`/${branch.name}`)))?.refname ?? "";
+    ?? targets.find((target) => isRemote(target) && trackingName(target) === branch.name))?.refname ?? "";
 }
 
 /** The local name proposed for a remote-tracking branch: `origin/feature/x` -> `feature/x`. Rust validates it. */

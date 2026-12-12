@@ -658,6 +658,17 @@ fn check_new_name(root: &Path, name: &str, state: &State) -> Result<(), String> 
             ));
         }
     }
+    // Any key, any file: a new or renamed branch would take them over (a rename would also mix the repository's
+    // own with its moved settings: two `rebase` values).
+    let taken: Vec<_> = section(state, name).iter().collect();
+    if !taken.is_empty() {
+        return Err(format!(
+            "Settings for '{name}' already exist ({}), left from an earlier branch: the branch would take them \
+             over. Remove them first (`git config --remove-section branch.{name}` for the repository's own). \
+             Nothing was changed",
+            describe(name, &taken)
+        ));
+    }
     Ok(())
 }
 
@@ -698,10 +709,7 @@ pub(crate) fn checkout(
     token: &str,
 ) -> Result<(), String> {
     let state = checked(root, token)?;
-    if !refname.starts_with("refs/heads/") {
-        return Err("Only a local branch can be checked out. Nothing was changed".to_owned());
-    }
-    let branch = find(&state.branches.local, refname, expected_id)?;
+    let branch = local_branch(&state, refname, expected_id)?;
     not_in_other_worktree(branch)?;
     check_leaving(root, &state.branches.head, expected_id)?;
     switch(root, &state, &branch.name, expected_id, false)
@@ -761,48 +769,56 @@ fn create_and_switch(
         Collect::default(),
     )
     .map_err(|error| format!("Could not create '{name}': {error}. Nothing was changed"))?;
-    switch(root, state, name, id, true)?;
+    let switched = switch(root, state, name, id, true);
     let Some(upstream) = upstream else {
-        return Ok(());
+        return switched;
     };
+    // A switch that happened but reported an error (a failing post-checkout hook) still gets its upstream.
+    let refname = format!("refs/heads/{name}");
+    if switched.is_err()
+        && !matches!(head(root), Ok(Head::Attached { refname: now, .. }) if now == refname)
+    {
+        return switched;
+    }
     let set_upstream = format!("--set-upstream-to={upstream}");
-    fault("set-upstream")
+    let set = fault("set-upstream")
         .map_err(|error| error.to_string())
-        .and_then(|()| execute_ok(git_in(root, &["branch", &set_upstream, name]), Collect::default()).map(drop))
-        .map_err(|error| {
-            format!(
-                "Switched to the new branch '{name}', but its upstream could not be set to '{}': {error}. Set the \
-                 upstream again, or delete the branch",
-                short_name(upstream)
+        .and_then(|()| {
+            execute_ok(
+                git_in(root, &["branch", &set_upstream, "--", name]),
+                Collect::default(),
             )
-        })
+            .map(drop)
+        });
+    let upstream = short_name(upstream);
+    match (switched, set) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(format!("{error}. Its upstream was set to '{upstream}'")),
+        (switched, Err(error)) => Err(format!(
+            "{}its upstream could not be set to '{upstream}': {error}. Set the upstream again, or delete the branch",
+            match switched {
+                Ok(()) => format!("Switched to the new branch '{name}', but "),
+                Err(switched) => format!("{switched}. Also, "),
+            }
+        )),
+    }
 }
 
 /// `git switch` to the local branch `name`, expected to end on `id`. `created`: this action just created the branch,
 /// which is removed again only when HEAD, read after Git stopped, shows the switch did not happen.
 fn switch(root: &Path, before: &State, name: &str, id: &str, created: bool) -> Result<(), String> {
     // Fault points: `switch` before Git runs; `switch-output` after it ran, its outcome lost (timeout, broken pipe).
-    let ran = fault("switch")
-        .map_err(|error| error.to_string())
-        .and_then(|()| {
-            execute(
-                git_in(
-                    root,
-                    &["switch", "--no-overwrite-ignore", "--no-guess", name],
-                ),
-                Collect::default(),
+    // `--`: a listed name may start with `-` (`refs/heads/--orphan=x` is a valid ref).
+    let error = fault("switch")
+        .err()
+        .map(|error| error.to_string())
+        .or_else(|| {
+            run(
+                root,
+                &["switch", "--no-overwrite-ignore", "--no-guess", "--", name],
+                "switch-output",
             )
-        })
-        .and_then(|(output, _)| {
-            fault("switch-output")
-                .map(|()| output)
-                .map_err(|error| error.to_string())
         });
-    let error = match ran {
-        Ok(output) if output.status.success() => None,
-        Ok(output) => Some(stderr_text(&output)),
-        Err(error) => Some(error),
-    };
     // Whatever Git said, HEAD tells what it reached. Unreadable: nothing is removed, nothing is claimed unchanged.
     let after = match fault("switch-head")
         .map_err(|error| error.to_string())
@@ -951,18 +967,6 @@ pub(crate) fn rename(
     let branch = local_branch(&state, refname, expected_id)?;
     not_in_other_worktree(branch)?;
     check_new_name(root, new_name, &state)?;
-    // Any key: Git would merge the repository's own into the renamed branch's settings (two `rebase` values), and
-    // those of other files would apply to it.
-    let taken: Vec<_> = section(&state, new_name).iter().collect();
-    if !taken.is_empty() {
-        return Err(format!(
-            "Settings for '{new_name}' already exist ({}), left from an earlier branch: Git would mix them with the \
-             settings of '{}'. Remove them first (`git config --remove-section branch.{new_name}` for the \
-             repository's own). Nothing was changed",
-            describe(new_name, &taken),
-            branch.name
-        ));
-    }
     let error = run(
         root,
         &["branch", "--move", "--", &branch.name, new_name],

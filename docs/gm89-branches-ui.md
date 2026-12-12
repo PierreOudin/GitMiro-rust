@@ -47,7 +47,8 @@ After every attempt, success or error, the page reads the repository again and a
 (`showSummary`): the mutation's own `RepositorySummary` on success; `open_repository(path)` (the only command that
 returns a full summary; same root, same open repository) after an error, since an error can follow a partial change
 (a switch whose hook failed, a rename whose config write failed). Then `list_branches`. Kept: the commit draft
-(never replaced by a branch action), the history filter while its reference exists (it follows a rename), the open
+(never replaced by a branch action; "Amend previous commit" is unticked, as it targeted the HEAD commit it was ticked
+on; GM-90), the history filter while its reference exists (it follows a rename), the open
 diff (it follows its file or closes), the focus. The branch list is also read on open and after a commit; it is not
 read on window focus (each confirmation reads its own).
 
@@ -56,13 +57,15 @@ reads, every one but the last. Opening another repository is refused while a bra
 
 ## Tests
 
-`tests/branches.test.mjs` (14): HEAD states, the four upstream states and unknown counts, marks, symbolic and
+`tests/branches.test.mjs` (14): HEAD states, upstream preselection by exact name (`x` -> `origin/x`, never
+`origin/feature/x`; GM-90), the four upstream states and unknown counts, marks, symbolic and
 worktree targets, upstream targets, fresh read used instead of the shown id, branch gone or blocked before confirm,
 create from HEAD/branch/unborn, args of every command (camelCase, nulls to remove), success/stale/partial reloads and
 no retry, request guard (other repository, reopened, latest list).
 
-`docs/gm89/e2e-branches.mjs`: release exe in WebView2 over CDP with real keys (81 checks); result in
-`docs/gm89/e2e-result.txt`. Run it on Windows, from the repository root, after `npm run tauri build -- --no-bundle`:
+`docs/gm89/e2e-branches.mjs`: release exe in WebView2 over CDP with real keys (83 checks since GM-90, which added
+"amend unticked after a branch action"); result in `docs/gm89/e2e-result.txt`. DevTools listens on a port the system
+gives as free for each run (printed), never a fixed one, so the driver cannot attach to another WebView2 app. Run it on Windows, from the repository root, after `npm run tauri build -- --no-bundle`:
 
 ```bash
 node docs/gm89/e2e-branches.mjs src-tauri/target/release/gitmiro.exe <shotsDir>

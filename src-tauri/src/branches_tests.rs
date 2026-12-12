@@ -322,6 +322,34 @@ fn refuses_name_collisions() {
 }
 
 #[test]
+fn refuses_creating_a_branch_onto_settings_left_for_its_name() {
+    let repo = with_remote();
+    let token = token(&repo);
+    let two = id(&repo, "main");
+    // Left by an earlier branch (a delete whose config write failed, or by hand): the new branch would inherit them.
+    repo.git(&["config", "branch.ghost.remote", "origin"]);
+    repo.git(&["config", "branch.ghost.merge", "refs/heads/elsewhere"]);
+    let error = refused(&repo, || create(&repo.path, "ghost", &two, &token));
+    assert!(
+        error.contains("branch.ghost.remote (local config)")
+            && error.contains("git config --remove-section branch.ghost"),
+        "{error}"
+    );
+    repo.git(&["config", "--remove-section", "branch.ghost"]);
+    repo.git(&["config", "branch.ghost.rebase", "true"]);
+    let error = refused(&repo, || {
+        create_tracking(
+            &repo.path,
+            "refs/remotes/origin/feature/x",
+            &two,
+            "ghost",
+            &token,
+        )
+    });
+    assert!(error.contains("branch.ghost.rebase"), "{error}");
+}
+
+#[test]
 fn checks_out_a_local_branch() {
     let repo = two_commits();
     let old = id(&repo, "old");
@@ -330,6 +358,30 @@ fn checks_out_a_local_branch() {
     assert_eq!(
         fs::read_to_string(repo.path.join("f.txt")).unwrap(),
         "one\n"
+    );
+}
+
+#[test]
+fn checks_out_a_branch_whose_name_reads_as_an_option() {
+    // Valid refs Git itself only refuses to create with `git branch`: a crafted repository can hold them.
+    let repo = two_commits();
+    let old = id(&repo, "old");
+    for name in ["--orphan=x", "--detach", "-cfoo"] {
+        repo.git(&["update-ref", &format!("refs/heads/{name}"), &old]);
+    }
+    for name in ["--orphan=x", "--detach", "-cfoo"] {
+        let refname = format!("refs/heads/{name}");
+        checkout(&repo.path, &refname, &old, &token(&repo)).unwrap();
+        assert_eq!(on(&repo), refname);
+        assert_eq!(
+            fs::read_to_string(repo.path.join("f.txt")).unwrap(),
+            "one\n"
+        );
+    }
+    assert_eq!(
+        repo.text(&["for-each-ref", "--format=%(refname)", "refs/heads"]),
+        "refs/heads/--detach\nrefs/heads/--orphan=x\nrefs/heads/-cfoo\nrefs/heads/main\nrefs/heads/old",
+        "no branch created"
     );
 }
 
@@ -948,6 +1000,40 @@ fn reports_a_switch_that_happened_before_git_failed() {
         on(&repo),
         "refs/heads/new",
         "the branch the switch reached is kept"
+    );
+}
+
+#[test]
+fn sets_the_upstream_when_the_switch_happened_before_git_failed() {
+    let repo = with_remote();
+    let two = id(&repo, "main");
+    repo.git(&["switch", "--quiet", "old"]);
+    let hook = repo.path.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\necho hook failed >&2\nexit 3\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let error = create_tracking(
+        &repo.path,
+        "refs/remotes/origin/feature/x",
+        &two,
+        "feature/x",
+        &token(&repo),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("Switched to 'feature/x', but Git reported an error")
+            && error.contains("hook failed")
+            && error.contains("Its upstream was set to 'origin/feature/x'"),
+        "{error}"
+    );
+    assert_eq!(on(&repo), "refs/heads/feature/x");
+    assert_eq!(repo.text(&["config", "branch.feature/x.remote"]), "origin");
+    assert_eq!(
+        repo.text(&["config", "branch.feature/x.merge"]),
+        "refs/heads/feature/x"
     );
 }
 

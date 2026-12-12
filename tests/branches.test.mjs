@@ -118,6 +118,10 @@ test("upstream targets: remote-tracking and other local branches, never origin/H
   assert.equal(defaultUpstream(list(), main), "refs/remotes/origin/main");
   assert.equal(defaultUpstream(list(), local("feature/x")), "refs/remotes/origin/feature/x");
   assert.equal(defaultUpstream(list(), topic), "");
+  // The remote branch of the same name, not one that only ends like it (origin/feature/x sorts before origin/x).
+  const withX = { ...list(), remote: [originFeature, remote("origin/x", { id: C })] };
+  assert.equal(defaultUpstream(withX, local("x")), "refs/remotes/origin/x");
+  assert.equal(defaultUpstream({ ...list(), remote: [originFeature] }, local("x")), "");
   assert.equal(trackingName(originFeature), "feature/x");
 });
 
