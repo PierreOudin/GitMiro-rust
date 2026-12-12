@@ -1151,13 +1151,17 @@ fn keeps_one_backup_per_resolution_in_the_linked_worktree_git_directory() {
     }
     let found = backups_of(&linked, b"f.txt");
     assert_eq!(found.len(), 2);
+    // Canonical paths: Git prints the long form of a temp folder Windows may name 8.3 (RUNNER~1).
+    let expected_dir = fs::canonicalize(
+        repo.path
+            .join(".git/worktrees/linked/gitmiro/conflict-backups"),
+    )
+    .unwrap();
     for (round, backup) in found.iter().enumerate() {
-        assert!(
-            backup.original.starts_with(
-                repo.path
-                    .join(".git/worktrees/linked/gitmiro/conflict-backups")
-            ),
-            "{}",
+        assert_eq!(
+            fs::canonicalize(backup.original.parent().expect("backup has a parent")).unwrap(),
+            expected_dir,
+            "backup must be in the linked worktree's Git directory: {}",
             backup.original.display()
         );
         let to = repo.path.join(format!(".git/restored-{round}"));
