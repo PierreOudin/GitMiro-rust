@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
+import type { ConflictBlocks, ConflictDraft, Resolution } from "./conflict-blocks";
+import { ConflictResolver } from "./ConflictResolver";
 import { type Revealed, revealMessage } from "./reveal";
 import {
   type Hunk,
@@ -292,6 +294,11 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const [fileDiff, setFileDiff] = useState<FileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  // GM-80: the open conflict read by blocks (or why it cannot be), and the last refused write of it.
+  const [conflictBlocks, setConflictBlocks] = useState<ConflictBlocks | { status: "error"; reason: string } | null>(null);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  // Block choices and edits per file (path bytes), kept while the user looks elsewhere or the view reloads.
+  const conflictDraftsRef = useRef(new Map<string, ConflictDraft>());
   // Tied to the diff it was made on: a new snapshot (any change to the file's index or worktree side) drops it.
   const [lineSelection, setLineSelection] = useState<LineSelection>({ snapshot: null, keys: new Set() });
   const [commitMessage, setCommitMessage] = useState("");
@@ -672,6 +679,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     setSelectedDiff(selection);
     setFileDiff(null);
     setDiffError(null);
+    setConflictBlocks(null);
+    setConflictError(null);
     setDiffLoading(true);
     try {
       const diff = await invoke<FileDiff>("get_file_diff", {
@@ -679,7 +688,15 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
         pathBytes: entry.path_bytes,
         group,
       });
-      if (requestId === diffRequestRef.current) setFileDiff(diff);
+      // A conflict is also read by blocks; failing that leaves the whole-side choice.
+      const blocks = diff.kind === "conflict"
+        ? await invoke<ConflictBlocks>("get_conflict_blocks", { path: targetPath, pathBytes: entry.path_bytes })
+          .catch((error) => ({ status: "error" as const, reason: String(error) }))
+        : null;
+      if (requestId === diffRequestRef.current) {
+        setFileDiff(diff);
+        setConflictBlocks(blocks);
+      }
     } catch (error) {
       if (requestId === diffRequestRef.current) setDiffError(String(error));
     } finally {
@@ -693,6 +710,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     setSelectedDiff(null);
     setFileDiff(null);
     setDiffError(null);
+    setConflictBlocks(null);
+    setConflictError(null);
     setDiffLoading(false);
   }
 
@@ -824,7 +843,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   }
 
   // Runs a stage, unstage or resolve command on `pathBytes`, then shows the new status; a diff open on that file
-  // follows it into `nextGroup`.
+  // follows it into `nextGroup`. `onError` replaces the status pane error.
   async function changeStatus(
     command: string,
     args: Record<string, unknown>,
@@ -832,6 +851,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     nextGroup: StatusGroup,
     [running, done]: [string, string],
     focusTarget: () => HTMLElement | null | undefined,
+    { onDone, onError }: { onDone?: () => void; onError?: (message: string) => void } = {},
   ) {
     if (!repository || changingStatusRef.current || committingRef.current) return;
     const targetPath = repository.path;
@@ -844,6 +864,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     try {
       const status = await invoke<RepositoryStatus>(command, { path: targetPath, pathBytes, ...args });
       if (requestId === statusRefreshRef.current) {
+        onDone?.();
         setActivity(done);
         setRepository((current) => current?.path === targetPath ? { ...current, status } : current);
         const currentSelection = selectedDiffRef.current;
@@ -855,7 +876,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       }
     } catch (error) {
       if (requestId === statusRefreshRef.current) {
-        setStatusError(String(error));
+        (onError ?? setStatusError)(String(error));
         setActivity("");
       }
     } finally {
@@ -901,6 +922,33 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       "staged",
       ["Resolving the conflict…", `Conflict resolved with the ${side} side and staged`],
       () => document.getElementById("commit-message"), // the Keep buttons are replaced
+      { onDone: () => conflictDraftsRef.current.delete(pathBytes.join(",")) },
+    );
+  }
+
+  // GM-80: writes the block or hand-edited resolution the page confirmed. Rust refuses it, writing nothing, when the
+  // conflict changed since `token`; the error stays in the resolver, whose choices and edits are kept.
+  function applyConflictResolution(resolution: Resolution, stage: boolean) {
+    if (!selectedDiff || conflictBlocks?.status !== "ready") return;
+    const { path, pathBytes } = selectedDiff;
+    setConflictError(null);
+    void changeStatus(
+      "apply_conflict_blocks",
+      { token: conflictBlocks.token, resolution, stage },
+      pathBytes,
+      stage ? "staged" : "unstaged",
+      [
+        `Writing the resolution of ${path}…`,
+        stage ? `Resolution of ${path} written and staged` : `Resolution written to ${path}; it stays in conflict in the index until staged`,
+      ],
+      () => document.getElementById(stage ? "commit-message" : "conflict-blocks-title"),
+      {
+        onDone: () => conflictDraftsRef.current.delete(pathBytes.join(",")),
+        onError: (message) => {
+          setConflictError(message);
+          focusTargetRef.current = () => document.getElementById("conflict-reload");
+        },
+      },
     );
   }
 
@@ -1011,8 +1059,12 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                   )}
                   {fileDiff?.kind === "binary" && <p className="muted" role="status">Binary file preview is not available.</p>}
                   {fileDiff?.kind === "conflict" && (
-                    <>
-                      <p className="muted" role="status">Choose a complete side to resolve and stage this file.</p>
+                    <div className="conflict-view">
+                      <p className="muted conflict-note" role="status">
+                        {conflictBlocks?.status === "ready"
+                          ? "Keep a complete side to resolve and stage this file at once, or resolve it block by block below."
+                          : "Choose a complete side to resolve and stage this file."}
+                      </p>
                       <div className="conflict-preview">
                         {(["current", "incoming"] as const).map((side) => {
                           const version = fileDiff[side];
@@ -1046,7 +1098,30 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                           );
                         })}
                       </div>
-                    </>
+                      {conflictBlocks?.status === "ready" ? (
+                        <ConflictResolver
+                          key={conflictBlocks.token}
+                          path={selectedDiff.path}
+                          blocks={conflictBlocks}
+                          draft={conflictDraftsRef.current.get(selectedDiff.pathBytes.join(","))}
+                          busy={changingStatus || committing}
+                          error={conflictError}
+                          onDraft={(draft) => conflictDraftsRef.current.set(selectedDiff.pathBytes.join(","), draft)}
+                          onApply={applyConflictResolution}
+                          onReload={() => {
+                            focusTargetRef.current = () => document.getElementById("conflict-blocks-title");
+                            void viewFileDiff({ path: selectedDiff.path, path_bytes: selectedDiff.pathBytes }, selectedDiff.group);
+                          }}
+                        />
+                      ) : conflictBlocks && (
+                        <p
+                          className={`${conflictBlocks.status === "error" ? "error-message" : "muted"} conflict-note`}
+                          role={conflictBlocks.status === "error" ? "alert" : "status"}
+                        >
+                          Block resolution is not available: {conflictBlocks.reason}
+                        </p>
+                      )}
+                    </div>
                   )}
                   {fileDiff?.kind === "submodule" && <p className="muted" role="status">Submodule change</p>}
                   {(fileDiff?.kind === "text" || fileDiff?.kind === "submodule") && (
