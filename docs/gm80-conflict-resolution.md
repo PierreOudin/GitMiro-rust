@@ -246,6 +246,7 @@ file's current content is backed up first.
 | File no longer in conflict | refused ("no longer in conflict") |
 | `index.lock` present | refused, lock left as is |
 | Read-only file, permission denied, file open by a program that denies sharing | refused, nothing written (index and file unchanged; the lock is removed) |
+| File with other hard links (Unix) | refused, nothing written: a write in place would change its other names too (GM-81 review). On Windows std reads no link count: not detected (limit) |
 | Split index | staging refused before anything is written; "Write file only" works |
 | Invalid IPC path (empty, NUL, `..`, outside, not in conflict) | refused |
 
@@ -304,7 +305,9 @@ Flow:
    token, no attributes): the four stages, and the working tree entry, read without following links:
    `missing`, `file <100644|100755> <size> <object id>` (`git hash-object --no-filters -- <file>`: Git reads the file,
    nothing is held in memory, no size limit), `symlink <target, hex>`, `folder`, or `blocked` (a link or a file on the
-   way, as GM-78 walks it, or a special file). Reading it writes nothing.
+   way, as GM-78 walks it, or a special file). Reading it writes nothing. When the file cannot be read (permission
+   denied, locked without read sharing) the diff still shows both sides, without a token: Keep is disabled and a note
+   says why.
 2. Keep current / Keep incoming opens a modal confirmation on **Cancel** (Escape presses it). It names the side and the
    path, says whether the file is replaced or deleted (or, for a submodule, that only the recorded commit changes),
    that the result is staged, that nothing is changed if the conflict changed, and that whatever stands at the path is
@@ -317,7 +320,8 @@ Flow:
    goes; an unknown index mode; a split index.
 4. Creates `index.lock` (refused if present, never removed), reads the stages again under it, and writes the chosen
    entry (mode and object id of stage 2 or 3) as the only stage 0 entry into a copy of the index (`update-index
-   --index-info` with `GIT_INDEX_FILE`), or removes the path from the copy when that side deleted it; the copy is checked.
+   --index-info` with `GIT_INDEX_FILE`), or removes the path from the copy when that side deleted it
+   (`update-index --force-remove`, valid for SHA-1 and SHA-256 repositories); the copy is checked.
 5. When a file or link stands at the path: prepares the backup description (`kind`, `mode`, `size`, `object`,
    `written-object`: the object id of what Git will write, computed by piping `cat-file --filters --path=<path>` into
    `hash-object`, or the blob for a link, or `-` for a deletion; `action keep-current|keep-incoming`), then **moves**
@@ -347,6 +351,7 @@ No case falls back to `git checkout --ours/--theirs`, `git rm` or `git add`.
 | Folder where a file or link goes, file where a submodule goes, link or file on the way, special file | refused, nothing changed |
 | `index.lock` present, split index | refused, nothing changed |
 | Another program has the file open without delete sharing (Windows) | refused, nothing changed |
+| Git folder on another volume than the working tree (linked worktree or `--separate-git-dir` on another drive) | refused, nothing changed, with a message that names the cause: a rename cannot cross volumes. Resolving by blocks (which copies) still works. Before GM-81 Keep worked there, without a backup |
 
 Failures part way (each tested with an injected fault):
 
@@ -363,7 +368,8 @@ Restoring: as for GM-80, `<id>.txt` names the path; for `kind file`, check `git 
 against `object`, and move or copy `<id>.orig` back once the path holds `written-object` (or is absent, for a
 deletion). For `kind symlink`, `<id>.orig` is the link itself: move it back. The index is not changed by a restore.
 
-Limits, beyond those of GM-80: `put_back` checks that the path is empty, then renames (std has no rename that refuses to
+Limits, beyond those of GM-80: after **Reload diff**, the new token comes with the reloaded diff a moment after the
+error is cleared; a Keep confirmed in that moment is refused again as stale (nothing changed). `put_back` checks that the path is empty, then renames (std has no rename that refuses to
 replace): a file created at the path in those microseconds would be replaced. On Unix a parent folder replaced by a
 link between the walk and the move is not detected (as GM-80). After the swap the index entry has no stat data; the
 next `git status` re-reads the file, as after `update-index --index-info`.

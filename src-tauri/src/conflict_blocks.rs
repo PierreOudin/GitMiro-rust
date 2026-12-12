@@ -14,8 +14,8 @@
 
 use crate::{
     Collect, ConflictStage, MAX_GIT_STDOUT_BYTES, RepositoryStatus, check_git_path, execute_ok,
-    git_in, git_path, git_path_os_string, has_conflict_stages, index_stages, repository_status,
-    stdout_text,
+    git_in, git_path, git_path_os_string, has_conflict_stages, index_stages, is_object_id,
+    read_blob, repository_status, stdout_text,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,7 +31,7 @@ use std::{
 const MAX_SIDE_BYTES: usize = MAX_GIT_STDOUT_BYTES;
 /// The working tree file usually holds both sides and the markers.
 const MAX_WORKTREE_BYTES: usize = 4 * MAX_SIDE_BYTES;
-pub(crate) const STALE: &str = "The conflict changed since it was shown (file content, index or attributes). Nothing was \
+const STALE: &str = "The conflict changed since it was shown (file content, index or attributes). Nothing was \
                      written; reload the conflict";
 /// Attributes that change how Git reads or writes this file; all of them are part of the snapshot.
 const ATTRIBUTES: [&str; 6] = [
@@ -212,7 +212,7 @@ pub(crate) fn apply(
         ),
     )?;
     let (handle, original) = open_checked(&conflict.file, &conflict.worktree)?;
-    let backup = backup.save(&original)?;
+    let backup = backup.save(Some(&original), "written")?;
     write_over(handle, &original, &on_disk, &blob, &backup)?;
     if stage {
         lock.stage(root, path_bytes, Some((&conflict.mode, &blob)))
@@ -347,10 +347,11 @@ pub(crate) fn snapshot_token(
     attributes: &[(String, String)],
 ) -> String {
     use std::fmt::Write as _;
-    let mut token = format!("{version}\nroot {}\npath ", root.display());
-    for byte in path_bytes {
-        write!(token, "{byte:02x}").unwrap();
-    }
+    let mut token = format!(
+        "{version}\nroot {}\npath {}",
+        root.display(),
+        hex(path_bytes)
+    );
     for stage in 0..=3 {
         match stages.get(&stage) {
             Some(entry) => write!(
@@ -418,28 +419,6 @@ fn attributes(root: &Path, path_bytes: &[u8]) -> Result<Vec<(String, String)>, S
     Ok(attributes)
 }
 
-/// A blob's bytes, `None` when larger than `MAX_SIDE_BYTES`.
-fn read_blob(root: &Path, object_id: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let object_id = std::str::from_utf8(object_id)
-        .map_err(|_| "Git returned an invalid object ID".to_owned())?;
-    let (output, truncated) = crate::execute(
-        git_in(root, &["cat-file", "blob", object_id]),
-        Collect {
-            allow_truncated_stdout: true,
-            kill_on_truncated_stdout: true,
-            stdout_limit: MAX_SIDE_BYTES,
-            ..Collect::default()
-        },
-    )?;
-    if truncated {
-        return Ok(None);
-    }
-    if !output.status.success() {
-        return Err(crate::stderr_text(&output));
-    }
-    Ok(Some(output.stdout))
-}
-
 /// The object id of `bytes` as a blob, taken as they are (no filter); `write` also stores the blob.
 pub(crate) fn object_id(root: &Path, bytes: &[u8], write: bool) -> Result<String, String> {
     let args: &[&str] = if write {
@@ -454,7 +433,7 @@ pub(crate) fn object_id(root: &Path, bytes: &[u8], write: bool) -> Result<String
             ..Collect::default()
         },
     )?);
-    if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_object_id(&id) {
         return Err("Git returned an invalid object ID".to_owned());
     }
     Ok(id)
@@ -818,7 +797,7 @@ fn encode(text: &str, newline: &str, blocker: Option<&str>) -> Result<Vec<u8>, S
 /// The first line (1-based) that is a conflict marker as Git writes them: 7 or more `<`, `|` or `>`, then the end of
 /// the line or a space. A `=======` line alone is ordinary text (a Markdown underline); within a conflict the start
 /// marker is found first.
-pub(crate) fn conflict_marker_line(bytes: &[u8]) -> Option<usize> {
+fn conflict_marker_line(bytes: &[u8]) -> Option<usize> {
     bytes
         .split(|byte| *byte == b'\n')
         .position(|line| {
@@ -868,6 +847,15 @@ fn open_checked(file: &Path, expected: &[u8]) -> Result<(fs::File, Vec<u8>), Str
     let replaced = false;
     if !opened.is_file() || replaced {
         return Err(STALE.to_owned());
+    }
+    // A write in place would also change every other name of the file, maybe outside the repository.
+    // ponytail: Unix only; std reads no link count on Windows (documented limit).
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&opened) > 1 {
+        return Err(
+            "The file has other hard links, which the resolution would change too; nothing was written"
+                .to_owned(),
+        );
     }
     let mut current = Vec::new();
     (&mut handle)
@@ -935,7 +923,6 @@ impl Backup {
     /// Creates the folder and starts the description; `details` (`key value` lines) describe the entry backed up and
     /// what replaces it.
     pub(crate) fn prepare(root: &Path, path_bytes: &[u8], details: &str) -> Result<Self, String> {
-        use std::fmt::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = git_path(root, BACKUP_DIR).map_err(|error| {
@@ -950,16 +937,12 @@ impl Backup {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let mut description = format!(
-            "gitmiro-conflict-backup 1\nid {id}\ncreated {created}\nrepository {}\npath {}\npath-hex ",
+        let description = format!(
+            "gitmiro-conflict-backup 1\nid {id}\ncreated {created}\nrepository {}\npath {}\npath-hex {}\n{details}",
             root.display().to_string().escape_debug(),
-            String::from_utf8_lossy(path_bytes).escape_debug()
+            String::from_utf8_lossy(path_bytes).escape_debug(),
+            hex(path_bytes)
         );
-        for byte in path_bytes {
-            write!(description, "{byte:02x}").unwrap();
-        }
-        description.push('\n');
-        description.push_str(details);
         Ok(Self {
             dir,
             id,
@@ -967,22 +950,24 @@ impl Backup {
         })
     }
 
-    /// Saves `original` as `<id>.orig` and the description as `<id>.txt`, then reads both back. Each is written to a
-    /// new private temporary file, flushed to disk, then published under its name by a hard link, which fails if the
-    /// name exists: a published name only ever holds complete bytes, and the `.txt` (published last) marks a complete
-    /// backup. Returns the backup's path without extension. Any failure refuses the resolution before the working
-    /// tree or the index is touched.
-    fn save(&self, original: &[u8]) -> Result<PathBuf, String> {
+    /// Saves `original` as `<id>.orig` (unless the entry was moved there already, `None`) and the description as
+    /// `<id>.txt`, flushes the folder (Unix), then reads both back. Each is written to a new private temporary file,
+    /// flushed to disk, then published under its name by a hard link, which fails if the name exists: a published
+    /// name only ever holds complete bytes, and the `.txt` (published last) marks a complete backup. Returns the
+    /// backup's path without extension. Any failure refuses the resolution before the working tree or the index is
+    /// touched; `nothing` ends the error ("written", "changed").
+    pub(crate) fn save(&self, original: Option<&[u8]>, nothing: &str) -> Result<PathBuf, String> {
         let failed = |step: &str, error: io::Error| {
             format!(
-                "Could not back up the file before writing ({step}: {}); nothing was written",
+                "Could not back up the file before writing ({step}: {}); nothing was {nothing}",
                 error.kind()
             )
         };
-        let files = [
-            (format!("{}.orig", self.id), original),
-            (format!("{}.txt", self.id), self.description.as_bytes()),
-        ];
+        let files: Vec<_> = original
+            .map(|bytes| (format!("{}.orig", self.id), bytes))
+            .into_iter()
+            .chain([(format!("{}.txt", self.id), self.description.as_bytes())])
+            .collect();
         for (name, bytes) in &files {
             write_new(&self.dir, name, bytes)
                 .map_err(|error| failed("writing the backup", error))?;
@@ -996,9 +981,9 @@ impl Backup {
                 .map_err(|error| failed("checking the backup", error))?
                 != *bytes
             {
-                return Err(
-                    "The backup does not read back as written; nothing was written".to_owned(),
-                );
+                return Err(format!(
+                    "The backup does not read back as written; nothing was {nothing}"
+                ));
             }
         }
         Ok(self.dir.join(&self.id))
@@ -1036,7 +1021,7 @@ fn private_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Creates `dir/name` holding `bytes`, never replacing a file (see `back_up`). The temporary file is removed on success
+/// Creates `dir/name` holding `bytes`, never replacing a file (see `Backup::save`). The temporary file is removed on success
 /// and failure alike; only a crash leaves it, never under the published name.
 pub(crate) fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temporary = dir.join(format!("{name}.tmp"));
@@ -1057,6 +1042,10 @@ pub(crate) fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> 
     drop(file);
     let _ = fs::remove_file(&temporary);
     published
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A UTC time as ISO 8601 basic format with milliseconds (`20261212T130501.123Z`): sortable, and valid in file names.
@@ -1145,16 +1134,25 @@ impl IndexLock {
         self.copy = Some(copy.clone());
         fs::copy(&self.index, &copy)
             .map_err(|error| format!("Could not copy the index: {}", error.kind()))?;
-        // Mode 0 removes the path (every stage); the object id is then ignored.
-        let (mode, blob) = entry.unwrap_or((b"0", "0000000000000000000000000000000000000000"));
-        let mut info = [mode, b" ", blob.as_bytes(), b"\t", path_bytes].concat();
-        info.push(0);
-        let mut command = git_in(root, &["update-index", "-z", "--index-info"]);
+        // `--force-remove` drops every stage of the path, whatever the object format (SHA-1 or SHA-256).
+        let info = entry.map(|(mode, blob)| {
+            let mut info = [mode, b" ", blob.as_bytes(), b"\t", path_bytes].concat();
+            info.push(0);
+            info
+        });
+        let mut command = match &info {
+            Some(_) => git_in(root, &["update-index", "-z", "--index-info"]),
+            None => {
+                let mut command = git_in(root, &["update-index", "--force-remove", "--"]);
+                command.arg(git_path_os_string(path_bytes)?);
+                command
+            }
+        };
         command.env("GIT_INDEX_FILE", &copy);
         execute_ok(
             command,
             Collect {
-                input: Some(&info),
+                input: info.as_deref(),
                 ..Collect::default()
             },
         )?;

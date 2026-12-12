@@ -1685,3 +1685,23 @@ fn prints_blocks_for_the_jgit_comparison() {
         }
     }
 }
+
+/// Unix only: a write in place would change the file's other names too (here one outside the working tree).
+#[cfg(unix)]
+#[test]
+fn refuses_a_file_with_other_hard_links() {
+    let repo = text_conflict("a\nx\n", "a\ncurrent\n", "a\nincoming\n");
+    let (token, ..) = ready(&repo, "f.txt");
+    let outside = repo.path.join(".git/outside-link");
+    fs::hard_link(repo.path.join("f.txt"), &outside).unwrap();
+    let before = fs::read(&outside).unwrap();
+    let error = refused(
+        &repo,
+        "f.txt",
+        &token,
+        blocks(vec![keep(&[0], &[], false)]),
+        true,
+    );
+    assert!(error.contains("hard links"), "{error}");
+    assert_eq!(fs::read(&outside).unwrap(), before);
+}

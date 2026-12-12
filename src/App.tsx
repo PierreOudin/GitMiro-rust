@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
-import type { ConflictBlocks, ConflictDraft, Resolution } from "./conflict-blocks";
+import type { ConflictBlocks, ConflictDraft, Resolution, Side } from "./conflict-blocks";
 import { ConflictResolver } from "./ConflictResolver";
 import { type Revealed, revealMessage } from "./reveal";
 import {
@@ -56,9 +56,8 @@ type CommitMetadata = {
 type RepositoryStatus = { staged: StatusEntry[]; unstaged: StatusEntry[]; truncated: boolean; merging: boolean };
 type StatusEntry = { path: string; path_bytes: number[]; kind: "added" | "modified" | "removed" | "conflicting" };
 type ConflictVersion = { kind: "text" | "binary" | "submodule" | "deleted" | "tooLarge"; content: string | null };
-type Side = "current" | "incoming";
 /** A Keep current / Keep incoming waiting for its confirmation, with the token of the conflict as it was shown. */
-type KeepSide = { path: string; pathBytes: number[]; side: Side; version: ConflictVersion; token: string };
+type KeepSide = { path: string; pathBytes: number[]; side: Side; version: ConflictVersion; submodule: boolean; token: string };
 type FileDiff = {
   kind: "text" | "binary" | "submodule" | "conflict";
   patch: string | null;
@@ -1082,6 +1081,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                         {conflictBlocks?.status === "ready"
                           ? "Keep a complete side to resolve and stage this file, or resolve it block by block below."
                           : "Keep a complete side to resolve and stage this file."}
+                        {!fileDiff.snapshot && " Keep current and Keep incoming are unavailable: the file in the working tree cannot be read."}
                       </p>
                       <div className="conflict-preview">
                         {(["current", "incoming"] as const).map((side) => {
@@ -1097,7 +1097,14 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                                   type="button"
                                   onClick={(event) => {
                                     keepSideOpenerRef.current = event.currentTarget;
-                                    setKeepSide({ path: selectedDiff.path, pathBytes: selectedDiff.pathBytes, side, version, token: fileDiff.snapshot ?? "" });
+                                    setKeepSide({
+                                      path: selectedDiff.path,
+                                      pathBytes: selectedDiff.pathBytes,
+                                      side,
+                                      version,
+                                      submodule: fileDiff.current?.kind === "submodule" || fileDiff.incoming?.kind === "submodule",
+                                      token: fileDiff.snapshot ?? "",
+                                    });
                                   }}
                                   disabled={changingStatus || committing || !fileDiff.snapshot}
                                 >
@@ -1419,17 +1426,18 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
           <h2 id="keep-side-title">Keep the {keepSide.side} side?</h2>
           <div id="keep-side-body" className="conflict-confirm">
             <p>
-              {keepSide.version.kind === "deleted" ? <>The {keepSide.side} side deleted <code>{keepSide.path}</code>: GitMiro deletes it from the working tree.</>
+              {keepSide.submodule && keepSide.version.kind === "deleted" ? <>The {keepSide.side} side deleted the submodule <code>{keepSide.path}</code>: GitMiro removes it from the index. The submodule's folder is not changed.</>
+                : keepSide.version.kind === "deleted" ? <>The {keepSide.side} side deleted <code>{keepSide.path}</code>: GitMiro deletes it from the working tree.</>
                 : keepSide.version.kind === "submodule" ? <>GitMiro keeps submodule commit <code>{keepSide.version.content}</code> for <code>{keepSide.path}</code>. The submodule's folder is not changed.</>
                   : <>GitMiro replaces <code>{keepSide.path}</code> in the working tree with its {keepSide.side} version.</>}
             </p>
             <p>The result is then staged: the conflict is resolved in the index, ready to commit.</p>
             <p className="muted">Nothing is changed if the file or its index entries changed since the conflict was loaded.
-              {keepSide.version.kind !== "submodule" && <> Whatever the working tree holds at this path now, including edits made by hand, is first moved to the Git folder (<code>gitmiro/conflict-backups</code>), where it can be restored.</>}</p>
+              {!keepSide.submodule && <> Whatever the working tree holds at this path now, including edits made by hand, is first moved to the Git folder (<code>gitmiro/conflict-backups</code>), where it can be restored.</>}</p>
           </div>
           <footer>
             <button className="button button-secondary" type="button" data-cancel autoFocus onClick={() => closeDialog(setKeepSide, keepSideOpenerRef)}>Cancel</button>
-            <button className="button button-primary" type="button" onClick={() => resolveConflict(keepSide)}>
+            <button className="button button-primary" type="button" disabled={changingStatus || committing} onClick={() => resolveConflict(keepSide)}>
               {keepSide.version.kind === "deleted" ? "Delete and stage" : `Keep ${keepSide.side} and stage`}
             </button>
           </footer>

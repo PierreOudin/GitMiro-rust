@@ -8,7 +8,7 @@
 //! `git checkout-index`, which refuses to write over anything; the index changes last, by renaming a checked copy.
 
 use crate::conflict_blocks::{
-    Backup, IndexLock, fault, object_id, snapshot_token, split_index, write_new,
+    Backup, IndexLock, fault, hex, object_id, snapshot_token, split_index,
 };
 use crate::{
     Collect, ConflictSide, ConflictStage, RepositoryStatus, check_git_path, execute_ok, git_in,
@@ -25,6 +25,9 @@ use std::{
 
 const STALE: &str = "The conflict changed since it was shown (file or index entries). Nothing was changed; reload \
                      the conflict";
+
+const CROSS_VOLUME: &str = "The Git folder is on another drive than the working tree, so GitMiro cannot move the file \
+                            into its backup folder; nothing was changed. Resolve this file by blocks, or with Git";
 
 /// What stands at the conflict's path in the working tree.
 #[derive(Debug, PartialEq)]
@@ -61,10 +64,6 @@ impl Entry {
 
 fn file_mode(executable: bool) -> &'static str {
     if executable { "100755" } else { "100644" }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn side_name(side: ConflictSide) -> &'static str {
@@ -306,6 +305,10 @@ fn move_aside(
                 .to_owned()
         }
         _ if error.kind() == io::ErrorKind::NotFound => STALE.to_owned(),
+        // ERROR_NOT_SAME_DEVICE: a rename cannot cross volumes.
+        #[cfg(windows)]
+        Some(17) => CROSS_VOLUME.to_owned(),
+        _ if error.kind() == io::ErrorKind::CrossesDevices => CROSS_VOLUME.to_owned(),
         _ => format!(
             "Could not move the file into the backup folder ({}); nothing was changed",
             error.kind()
@@ -316,28 +319,7 @@ fn move_aside(
         if self::entry(root, &original)? != *entry {
             return Err(STALE.to_owned());
         }
-        let failed = |step: &str, error: io::Error| {
-            format!(
-                "Could not back up the file before resolving ({step}: {}); nothing was changed",
-                error.kind()
-            )
-        };
-        #[cfg(unix)]
-        fs::File::open(&backup.dir)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|error| failed("flushing the backup folder", error))?;
-        write_new(
-            &backup.dir,
-            &format!("{}.txt", backup.id),
-            backup.description.as_bytes(),
-        )
-        .map_err(|error| failed("writing the backup", error))?;
-        if fs::read(&description).map_err(|error| failed("checking the backup", error))?
-            != backup.description.as_bytes()
-        {
-            return Err("The backup does not read back as written; nothing was changed".to_owned());
-        }
-        Ok(())
+        backup.save(None, "changed").map(drop)
     };
     if let Err(error) = finish() {
         if put_back(&original, file) {
@@ -375,10 +357,7 @@ fn checkout_object_id(root: &Path, path_bytes: &[u8], blob: &str) -> Result<Stri
     let hashed = execute_ok(hash, Collect::default());
     let converted = cat.wait().is_ok_and(|status| status.success());
     let id = stdout_text(&hashed?);
-    if !converted
-        || !matches!(id.len(), 40 | 64)
-        || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    if !converted || !crate::is_object_id(&id) {
         return Err(
             "Git could not convert the side for the working tree; nothing was changed".to_owned(),
         );

@@ -511,3 +511,42 @@ fn refuses_while_another_program_has_the_file_open() {
         "{error}"
     );
 }
+
+#[test]
+fn keeps_a_deletion_in_a_sha256_repository() {
+    let repo = TempRepo::new();
+    fs::remove_dir_all(repo.path.join(".git")).unwrap();
+    repo.git(&["init", "--quiet", "--object-format=sha256", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "GitMiro Test"),
+        ("user.email", "gitmiro-test@example.invalid"),
+        ("core.autocrlf", "false"),
+    ] {
+        repo.git(&["config", key, value]);
+    }
+    repo.commit_file("keep.txt", "neighbour\n", "base");
+    let id = blob(&repo, "base\n");
+    assert_eq!(id.len(), 64);
+    index_info(&repo, &format!("100644 {id} 1\tgone.txt\n"));
+    keep(&repo, "gone.txt", ConflictSide::Incoming);
+    assert_eq!(stages(&repo, "gone.txt"), "");
+}
+
+/// Windows only: a file another program holds without read sharing has no token; the diff still shows the sides and
+/// Keep is refused.
+#[cfg(windows)]
+#[test]
+fn shows_the_sides_of_a_file_it_cannot_read_and_refuses_to_keep_one() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let repo = edited_conflict();
+    let holder = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(repo.path.join("f.txt"))
+        .unwrap();
+    let diff = file_diff(&repo.path, b"f.txt", StatusGroup::Unstaged).unwrap();
+    assert!(diff.snapshot.is_none() && diff.current.is_some() && diff.incoming.is_some());
+    assert!(keep_side(&repo.path, b"f.txt", ConflictSide::Current, "").is_err());
+    drop(holder);
+    assert_eq!(read(&repo, "f.txt"), EDITED);
+}

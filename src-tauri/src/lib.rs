@@ -834,6 +834,27 @@ fn resolve_conflict_side(
     conflict_side::keep_side(path, path_bytes, side, &token)
 }
 
+/// A blob's bytes, `None` when larger than `MAX_GIT_STDOUT_BYTES` (Git is stopped there).
+fn read_blob(path: &Path, object_id: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let object_id = std::str::from_utf8(object_id)
+        .map_err(|_| "Git returned an invalid object ID".to_owned())?;
+    let (output, truncated) = execute(
+        git_in(path, &["cat-file", "blob", object_id]),
+        Collect {
+            allow_truncated_stdout: true,
+            kill_on_truncated_stdout: true,
+            ..Collect::default()
+        },
+    )?;
+    if truncated {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(stderr_text(&output));
+    }
+    Ok(Some(output.stdout))
+}
+
 fn conflict_versions(
     path: &Path,
     path_bytes: &[u8],
@@ -846,7 +867,7 @@ fn conflict_versions(
         kind,
         content: None,
     };
-    let version = |stage: Option<&ConflictStage>| {
+    let version = |stage: Option<&ConflictStage>| -> Result<ConflictVersion, String> {
         let Some(stage) = stage else {
             return Ok(empty(ConflictVersionKind::Deleted));
         };
@@ -858,26 +879,15 @@ fn conflict_versions(
                 content: Some(object_id),
             });
         }
-        let (output, truncated) = execute(
-            git_in(path, &["cat-file", "blob", &object_id]),
-            Collect {
-                allow_truncated_stdout: true,
-                kill_on_truncated_stdout: true,
-                ..Collect::default()
-            },
-        )?;
-        if truncated {
+        let Some(bytes) = read_blob(path, &stage.object_id)? else {
             return Ok(empty(ConflictVersionKind::TooLarge));
-        }
-        if !output.status.success() {
-            return Err(stderr_text(&output));
-        }
-        if output.stdout.contains(&0) {
+        };
+        if bytes.contains(&0) {
             return Ok(empty(ConflictVersionKind::Binary));
         }
         Ok(ConflictVersion {
             kind: ConflictVersionKind::Text,
-            content: Some(String::from_utf8_lossy(&output.stdout).into_owned()),
+            content: Some(String::from_utf8_lossy(&bytes).into_owned()),
         })
     };
     Ok((version(stages.get(&2))?, version(stages.get(&3))?))
@@ -901,7 +911,8 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
             patch: None,
             current: Some(current),
             incoming: Some(incoming),
-            snapshot: Some(conflict_side::token(path, path_bytes)?),
+            // Without a token (the file cannot be read) the sides are still shown; Keep is disabled.
+            snapshot: conflict_side::token(path, path_bytes).ok(),
             hunks: Vec::new(),
         });
     }
@@ -1369,7 +1380,7 @@ fn validate_graph_state(state: &GraphState) -> Result<(), String> {
     if state.len() > MAX_GRAPH_LANES
         || state
             .iter()
-            .any(|(lane, hash)| *lane >= MAX_GRAPH_LANES || !is_commit_id(hash))
+            .any(|(lane, hash)| *lane >= MAX_GRAPH_LANES || !is_object_id(hash))
     {
         return Err("Invalid commit graph cursor".to_owned());
     }
@@ -1903,7 +1914,7 @@ fn history_refs(path: &Path, head: Option<&str>) -> Result<HistoryRefs, String> 
         } else {
             continue;
         };
-        if is_commit_id(tip) {
+        if is_object_id(tip) {
             tips.insert(tip.to_owned());
             let refname = fields[4];
             let (kind, name) = if let Some(name) = refname.strip_prefix("refs/heads/") {
@@ -1929,7 +1940,7 @@ fn history_refs(path: &Path, head: Option<&str>) -> Result<HistoryRefs, String> 
     })
 }
 
-fn is_commit_id(value: &str) -> bool {
+fn is_object_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -1943,9 +1954,9 @@ fn commit_page(
         return Ok(page_commits(Vec::new(), graph_state));
     }
     let known_tips: BTreeSet<&str> = history_refs.tips.iter().map(String::as_str).collect();
-    if history_refs.tips.iter().any(|tip| !is_commit_id(tip))
+    if history_refs.tips.iter().any(|tip| !is_object_id(tip))
         || history_refs.references.iter().any(|reference| {
-            !is_commit_id(&reference.id)
+            !is_object_id(&reference.id)
                 || reference.name.is_empty()
                 || reference.name.len() > 1024
                 || reference.name.chars().any(char::is_control)
@@ -2399,7 +2410,7 @@ mod tests {
         COMMIT_PAGE_SIZE, Commit, CommitIdentity, ConflictSide, ConflictVersionKind, FileDiffKind,
         GraphState, MAX_GIT_STDOUT_BYTES, StatusGroup, StatusKind, commit_changes,
         commit_message_metadata, commit_page, current_branch, file_diff, history_head,
-        history_refs, is_commit_id, is_gitlink, page_commits, parse_commits, parse_status,
+        history_refs, is_gitlink, is_object_id, page_commits, parse_commits, parse_status,
         read_capped, repository_root, repository_status, resolve_conflict_side, stage_status_path,
         unstage_status_path, validate_graph_state, write_commit_message,
     };
@@ -3111,10 +3122,10 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
 
     #[test]
     fn pagination_only_accepts_full_commit_ids() {
-        assert!(is_commit_id(&"a".repeat(40)));
-        assert!(is_commit_id(&"a".repeat(64)));
-        assert!(!is_commit_id("HEAD~1"));
-        assert!(!is_commit_id(&"g".repeat(40)));
+        assert!(is_object_id(&"a".repeat(40)));
+        assert!(is_object_id(&"a".repeat(64)));
+        assert!(!is_object_id("HEAD~1"));
+        assert!(!is_object_id(&"g".repeat(40)));
     }
 
     #[test]
