@@ -1185,7 +1185,10 @@ function App() {
                                   title="Show in file explorer"
                                   onClick={() => void revealInFileManager(entry.path, entry.path_bytes)}
                                 >
-                                  Show
+                                  {/* A folder icon: a text label would leave the path almost no room in the column. */}
+                                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                                    <path d="M1.5 3h4.5l1.5 1.5h7v8.5h-13z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                                  </svg>
                                 </button>
                                 {group === "staged" ? (
                                   <button

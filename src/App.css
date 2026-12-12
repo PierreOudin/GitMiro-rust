@@ -712,7 +712,7 @@
 }
 
 .status-pane code {
-  flex: 1 1 80px;
+  flex: 1 1 48px;
   min-width: 0;
   overflow: hidden;
   color: var(--ink);
@@ -738,6 +738,10 @@
   font: inherit;
   font-size: 10px;
   cursor: pointer;
+}
+
+.status-action svg {
+  display: block;
 }
 
 .status-action:hover:not(:disabled) {

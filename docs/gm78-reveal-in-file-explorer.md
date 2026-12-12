@@ -70,10 +70,13 @@ Directories (a submodule, an untracked nested repository) are selected in their 
 
 ## UI
 
-- Each row of the staged and unstaged lists (including conflicts and deleted files) has a `Show` button between
-  `Diff` and `Stage`/`Unstage`; accessible name "Show `<path>` in file explorer" (starts with the visible text), tooltip
-  "Show in file explorer". The row wraps: when the path would get less than 80 px (narrow column, "Stage
-  resolution"), the actions go to a second line, right-aligned, instead of hiding the path.
+- Each row of the staged and unstaged lists (including conflicts and deleted files) has a folder icon button between
+  `Diff` and `Stage`/`Unstage`; accessible name "Show `<path>` in file explorer", tooltip "Show in file explorer". An
+  icon, not a "Show" label (GM-78 code review): at the 320 px column maximum a label left the path 39 px, the icon
+  leaves it 53 px (87 px before GM-78). The row wraps: when the path would get less than 48 px, the actions go to a
+  second line, right-aligned, and the path gets the whole width. Measured in the real app: at 320 px unstaged rows stay
+  on one line (path 53 px) and staged rows (wider `Unstage`) wrap (path 174 px); at 260 px and 300 px every row wraps
+  (path 114 px and 154 px).
 - The diff header has a "Show in file explorer" button. The title block now takes the free space
   (`margin-right: auto`), which replaces the `.file-diff-other` rule.
 - The action is read-only: it is never disabled by a stage or commit in progress, does not reload the status, and the
@@ -138,3 +141,14 @@ through `Shell.Application` COM: folder and selected items):
   reveals; no console window seen.
 - Not tested for real: Finder (no Mac), a Linux desktop file manager (WSL has no `FileManager1` nor `xdg-open`), access
   denied on a folder, a repository at a drive root.
+
+### GM-78 code review follow-ups (`73c29d82` and after)
+
+- Rust: 11 `reveal` tests on Windows and Linux (new: a deleted file in a package folder `MyApp.xcodeproj` opens the
+  package folder, with `open -R` on macOS; `CONIN$`, `conout$.txt`, `COM¹`, `lpt³.log` refused; a path through a link or
+  junction is `folderOnly`).
+- Real app: `vendor/lib.c` behind a junction to an outside folder opens the repository root with "Opened the closest
+  folder of vendor/lib.c; it could not be selected" (not "not on disk"); the `CON.txt` reveal error has its own alert,
+  gone after the next successful reveal; a reveal clicked during a stage leaves "Staged README.md" in the status line;
+  the folder icon button is reached by Tab after Diff, has the same 19 px height as the other actions, and selects
+  `README.md` in Explorer.
