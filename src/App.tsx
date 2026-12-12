@@ -2,7 +2,7 @@ import "./App.css";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type CSSProperties, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
 import { type Revealed, revealMessage } from "./reveal";
 import {
@@ -25,6 +25,8 @@ import {
 } from "./diff-selection";
 import { reachableCommitIds } from "./history-filter";
 import { isNearEnd } from "./scroll";
+import { type LoadedSettings, type Settings, applyTheme, resolveTheme } from "./theme";
+import { ThemeDialog, useSystemLight } from "./ThemeSettings";
 
 type GraphState = Record<string, string>;
 
@@ -80,7 +82,6 @@ type GitReference = { id: string; name: string; kind: "local" | "remote" | "tag"
 
 type CommitPage = Pick<RepositorySummary, "commits" | "has_more_commits" | "graph_state">;
 
-const GRAPH_COLORS = ["#42a5f5", "#ef5350", "#78909c", "#ff7043", "#66bb6a", "#ec407a"];
 const GRAPH_LANE_WIDTH = 18;
 const COMMIT_ROW_HEIGHT = 50;
 const REFERENCE_GROUPS: Array<{ kind: GitReference["kind"]; label: string }> = [
@@ -93,10 +94,10 @@ function referenceKey(reference: GitReference) {
   return `${reference.kind}:${reference.name}`;
 }
 
-function CommitGraph({ commit }: { commit: Commit }) {
+function CommitGraph({ commit, colors }: { commit: Commit; colors: string[] }) {
   const laneX = (lane: number) => GRAPH_LANE_WIDTH * (lane + 1);
   const centerY = COMMIT_ROW_HEIGHT / 2;
-  const color = (lane: number) => GRAPH_COLORS[lane % GRAPH_COLORS.length];
+  const color = (lane: number) => colors[lane % colors.length];
 
   return (
     <svg className="commit-graph" aria-hidden="true">
@@ -270,7 +271,13 @@ function showModal(dialog: HTMLDialogElement | null) {
   dialog?.showModal();
 }
 
-function App() {
+function App({ initialSettings }: { initialSettings: LoadedSettings }) {
+  const [settings, setSettings] = useState(initialSettings.settings);
+  // The theme the dialog shows before it is saved; null shows the saved one.
+  const [themePreview, setThemePreview] = useState<Settings | null>(null);
+  const [themeDialogOpen, setThemeDialogOpen] = useState(false);
+  const systemLight = useSystemLight();
+  const theme = useMemo(() => resolveTheme(themePreview ?? settings, systemLight), [themePreview, settings, systemLight]);
   const [repository, setRepository] = useState<RepositorySummary | null>(null);
   const [recentRepositories, setRecentRepositories] = useState(readRecentRepositories);
   const [recentFilter, setRecentFilter] = useState("");
@@ -300,7 +307,7 @@ function App() {
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [openGeneration, setOpenGeneration] = useState(0);
   // What the last operation is doing or did, announced politely; errors use their own role="alert" messages.
-  const [activity, setActivity] = useState("");
+  const [activity, setActivity] = useState(initialSettings.notice ?? "");
   const selectedDiffRef = useRef<typeof selectedDiff>(null);
   const openingRef = useRef(false);
   const loadingMoreRef = useRef(false);
@@ -308,6 +315,7 @@ function App() {
   const repositoryPathRef = useRef<string | null>(null);
   const fileDiffRef = useRef<FileDiff | null>(null);
   const identityOpenerRef = useRef<HTMLElement | null>(null);
+  const themeOpenerRef = useRef<HTMLElement | null>(null);
   const cloneOpenerRef = useRef<HTMLElement | null>(null);
   const cloningRef = useRef(false);
   const focusTargetRef = useRef<(() => HTMLElement | null | undefined) | null>(null);
@@ -322,6 +330,9 @@ function App() {
 
   repositoryPathRef.current = repository?.path ?? null;
   fileDiffRef.current = fileDiff;
+
+  // Before paint, so a theme change never shows a frame of the old colors.
+  useLayoutEffect(() => applyTheme(theme), [theme]);
 
   // Only when a repository is opened: status refreshes replace `repository` and must not move the focus.
   useEffect(() => {
@@ -898,6 +909,15 @@ function App() {
       <header className="titlebar" data-tauri-drag-region>
         <span className="wordmark">GitMiro</span>
         <p className="activity" role="status">{activity}</p>
+        <button
+          className="button button-secondary titlebar-button"
+          onClick={() => {
+            themeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            setThemeDialogOpen(true);
+          }}
+        >
+          Theme
+        </button>
       </header>
       {repository ? (
         <section className="repository-view">
@@ -1076,7 +1096,7 @@ function App() {
                       <ol className="commit-list">
                         {repository.commits.map((commit) => (
                           <li className={reachableCommits && !reachableCommits.has(commit.id) ? "commit-dimmed" : undefined} key={commit.id}>
-                            <CommitGraph commit={commit} />
+                            <CommitGraph commit={commit} colors={theme.graphColors} />
                             <code>{commit.id.slice(0, 7)}</code>
                             <span className="commit-refs">
                               {commit.references.map((reference) => (
@@ -1329,6 +1349,20 @@ function App() {
             </footer>
           </form>
         </dialog>
+      )}
+      {themeDialogOpen && (
+        <ThemeDialog
+          saved={settings}
+          notice={initialSettings.notice}
+          onPreview={setThemePreview}
+          onSaved={(saved) => {
+            setSettings(saved);
+            setThemePreview(null);
+            setActivity("Theme saved");
+            closeDialog(() => setThemeDialogOpen(false), themeOpenerRef);
+          }}
+          onClose={() => closeDialog(() => setThemeDialogOpen(false), themeOpenerRef)}
+        />
       )}
       {clonePrompt && (
         <dialog id="clone-dialog" className="dialog" aria-labelledby="clone-title" ref={showModal}>

@@ -333,7 +333,7 @@
 }
 
 .dialog::backdrop {
-  background: rgb(0 0 0 / 36%);
+  background: var(--backdrop, rgb(0 0 0 / 36%)); /* older WebViews: ::backdrop inherits no custom property */
 }
 
 .dialog form {
@@ -630,11 +630,11 @@
 }
 
 .diff-added {
-  background: color-mix(in srgb, var(--success) 14%, transparent);
+  background: var(--diff-added);
 }
 
 .diff-removed {
-  background: color-mix(in srgb, var(--error) 14%, transparent);
+  background: var(--diff-removed);
 }
 
 .diff-line-selected {
@@ -770,7 +770,9 @@
 }
 
 .status-added { color: var(--success); }
-.status-removed, .status-conflicting { color: var(--error); }
+.status-modified { color: var(--status-modified); }
+.status-removed { color: var(--status-removed); }
+.status-conflicting { color: var(--status-conflicting); }
 
 .status-pane .muted {
   margin: 0;
@@ -937,5 +939,54 @@
 
 .diff-toolbar p {
   margin: 0;
+  font-size: 12px;
+}
+
+.titlebar-button {
+  min-height: 26px;
+  flex: none;
+  margin-left: 12px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.theme-dialog {
+  width: min(560px, calc(100% - 48px));
+}
+
+.dialog select,
+.theme-dialog textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--surface-window);
+  font: inherit;
+}
+
+.theme-dialog textarea {
+  min-height: 220px;
+  resize: vertical;
+  font: 11px/1.5 "Geist Mono", monospace;
+}
+
+.dialog select:focus-visible,
+.theme-dialog textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-hint,
+.theme-dialog [role="alert"] p,
+.theme-dialog [role="status"] p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.theme-dialog ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
   font-size: 12px;
 }

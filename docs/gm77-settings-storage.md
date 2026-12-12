@@ -21,6 +21,9 @@ Not created (YAGNI, no consumer today): log folder (Tauri `app_log_dir()` is res
 
 ## Format
 
+GM-79 moved the file to version 2 (`theme` gains `dark_blue` and `custom`, new `custom_theme`) and migrates version 1
+on load: see [gm79-themes.md](gm79-themes.md#settings-version-2-and-migration). Version 1, as GM-77 wrote it:
+
 ```json
 {
   "theme": "system",
@@ -58,7 +61,7 @@ Keys are written in alphabetical order (`serde_json` map); readers must not depe
   never leave a truncated `settings.json` (marked `ponytail:` in the code).
 
 IPC (`tauri::generate_handler!`): `load_settings() -> { settings, notice }` and `save_settings(settings)`, where
-`settings` is the whole typed object; the page cannot choose a path. No frontend calls them yet (GM-79 will).
+`settings` is the whole typed object; the page cannot choose a path. GM-79's theme dialog is the first caller.
 
 Nothing logs settings: GitMiro Rust has no log file.
 
@@ -83,8 +86,8 @@ Proposed contract for the future import (not built):
 - Source: `%USERPROFILE%\gitmiro\user_prefs.preferences_pb` opened read-only; never written, moved or locked longer
   than the read. Gitnuro files are never read.
 - Keys (Kotlin `DataStoreAppSettingsRepository.kt` at `17ebdde5`): only keys that have a Rust setting at import time.
-  Today that is `theme` (`light` -> `light`, `dark` -> `dark`; `dark_blue` and `custom`/`custom_theme` wait for the
-  GM-79 theme decision). Never imported: `proxy_host_password`, `proxy_host_user`, and any other credential or proxy
+  Since GM-79 that is `theme` (`light`, `dark`, `dark_blue`, `custom`, same names) and `custom_theme` (the raw Kotlin
+  JSON, imported only if it passes the GM-79 validation). Never imported: `proxy_host_password`, `proxy_host_user`, and any other credential or proxy
   key.
 - Target: the import computes the new settings, then saves them with `save_settings` rules (atomic, never over a newer
   or unreadable file). Before replacing an existing `settings.json`, it copies it to

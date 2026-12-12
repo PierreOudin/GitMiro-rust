@@ -17,8 +17,9 @@
 :root {
   font-family: Geist, "Segoe UI", sans-serif;
   font-size: 13px;
-  color: #e7e8ec;
-  background: #0e0f13;
+  color: var(--ink);
+  background: var(--surface-window);
+  color-scheme: dark;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -36,26 +37,32 @@
   --accent-soft: #1d1a33;
   --error: #f87171;
   --success: #66bb6a;
+
+  /* GM-79: tokens a Kotlin theme (Dark Blue, Custom) sets on its own; Graphite derives them. */
+  --status-removed: var(--error);
+  --status-modified: var(--ink-muted);
+  --status-conflicting: var(--error);
+  --diff-added: color-mix(in srgb, var(--success) 14%, transparent);
+  --diff-removed: color-mix(in srgb, var(--error) 14%, transparent);
+  --backdrop: rgb(0 0 0 / 36%);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    color: #15161a;
-    background: #ffffff;
+/* The theme is chosen in src/theme.ts, which sets data-theme (System follows the OS there). */
+:root[data-theme="light"] {
+  color-scheme: light;
 
-    --ink: #15161a;
-    --ink-muted: #5b5f6e;
-    --surface-window: #ffffff;
-    --surface: #eceef2;
-    --surface-hover: #e2e4eb;
-    --border: #d7d9e1;
-    --accent: #5a47d6;
-    --accent-hover: #4936c4;
-    --on-accent: #ffffff;
-    --accent-soft: #edebfc;
-    --error: #c4262d;
-    --success: #2a7030;
-  }
+  --ink: #15161a;
+  --ink-muted: #5b5f6e;
+  --surface-window: #ffffff;
+  --surface: #eceef2;
+  --surface-hover: #e2e4eb;
+  --border: #d7d9e1;
+  --accent: #5a47d6;
+  --accent-hover: #4936c4;
+  --on-accent: #ffffff;
+  --accent-soft: #edebfc;
+  --error: #c4262d;
+  --success: #2a7030;
 }
 
 * {
