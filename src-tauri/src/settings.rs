@@ -340,7 +340,9 @@ mod tests {
         let dir = root.0.join("com.isipharm.gitmiro");
         fs::write(&dir, "not a folder").unwrap();
         let error = save(&dir, &dark()).unwrap_err();
-        assert!(error.starts_with("Could not save settings"), "{error}");
+        // Windows fails creating the folder ("Could not save"), Unix already reading through the file ("Could not
+        // read", not a directory); both name the path.
+        assert!(error.contains(&*dir.to_string_lossy()), "{error}");
         assert_eq!(fs::read_to_string(&dir).unwrap(), "not a folder");
     }
 
