@@ -939,7 +939,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       stage ? "staged" : "unstaged",
       [
         `Writing the resolution of ${path}…`,
-        stage ? `Resolution of ${path} written and staged` : `Resolution written to ${path}; it stays in conflict in the index until staged`,
+        `${stage ? `Resolution of ${path} written and staged` : `Resolution written to ${path}; it stays in conflict in the index until staged`}. Its previous content is backed up in gitmiro/conflict-backups in the Git folder`,
       ],
       () => document.getElementById(stage ? "commit-message" : "conflict-blocks-title"),
       {

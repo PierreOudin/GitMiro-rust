@@ -1,12 +1,16 @@
 //! GM-80: block resolution on throwaway repositories holding real merge conflicts. Every refusal compares the index
 //! file, the stages, the object count, every working tree file and the status before and after.
 use super::{
-    BlockChoice, Chunk, ConflictBlocks, Edit, Part, Resolution, apply, conflict_blocks,
-    conflict_marker_line, hunk_range, join, merge,
+    BlockChoice, Chunk, ConflictBlocks, Edit, FAULT, Part, Resolution, apply, conflict_blocks,
+    conflict_marker_line, hunk_range, join, merge, utc, write_new,
 };
 use crate::regression_tests::TempRepo;
 use crate::{ConflictSide, StatusKind, repository_status, resolve_conflict_side};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// A file name with its base, current and incoming content.
 type Sides<'a> = (
@@ -121,6 +125,8 @@ struct State {
     objects: String,
     files: BTreeMap<String, Vec<u8>>,
     status: String,
+    /// Every file in the backup folder, complete or not.
+    backups: Vec<String>,
 }
 
 fn state(repo: &TempRepo) -> State {
@@ -156,6 +162,15 @@ fn state(repo: &TempRepo) -> State {
         objects: repo.text(&["count-objects"]),
         files,
         status: repo.text(&["--no-optional-locks", "status", "--porcelain=v2"]),
+        backups: fs::read_dir(repo.path.join(".git/gitmiro/conflict-backups"))
+            .map(|entries| {
+                let mut names: Vec<_> = entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -927,6 +942,583 @@ fn refuses_invalid_paths_and_files_not_in_conflict() {
         assert!(conflict_blocks(&repo.path, path).is_err());
         assert_eq!(state(&repo), before);
     }
+}
+
+/// Git's output in `root`, trimmed.
+fn git_text(root: &Path, args: &[&str]) -> String {
+    let output = crate::git_command()
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// One backup as the documented procedure finds it: its description and its `.orig` file.
+struct Backup {
+    description: BTreeMap<String, String>,
+    original: PathBuf,
+}
+
+/// The documented restoration, step 1: the complete backups (a published `.txt`) of `path` in the Git directory of
+/// `root`, oldest first (names sort by time).
+fn backups_of(root: &Path, path: &[u8]) -> Vec<Backup> {
+    let dir = PathBuf::from(git_text(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "gitmiro/conflict-backups",
+        ],
+    ));
+    let hex: String = path.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut names: Vec<_> = fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".txt"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| {
+            let text = fs::read_to_string(dir.join(&name)).unwrap();
+            let description: BTreeMap<_, _> = text
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            assert_eq!(description["id"], name.trim_end_matches(".txt"));
+            Backup {
+                original: dir.join(format!("{}.orig", description["id"])),
+                description,
+            }
+        })
+        .filter(|backup| backup.description["path-hex"] == hex)
+        .collect()
+}
+
+/// Step 2: checks the backup's integrity with `git hash-object --no-filters`, then copies its bytes to `to`.
+fn restore_to(root: &Path, backup: &Backup, to: &Path) {
+    let object = git_text(
+        root,
+        &[
+            "hash-object",
+            "--no-filters",
+            backup.original.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(object, backup.description["object"], "integrity");
+    fs::copy(&backup.original, to).unwrap();
+}
+
+/// Step 3: whether the working tree file still holds what GitMiro wrote, the only case where putting the backup back
+/// in place loses nothing.
+fn unchanged_since_written(root: &Path, name: &str, backup: &Backup) -> bool {
+    git_text(root, &["hash-object", "--no-filters", "--", name])
+        == backup.description["written-object"]
+}
+
+/// The backed up bytes of `name`, restored through the documented procedure into a temporary folder.
+fn restored(repo: &TempRepo, backup: &Backup) -> Vec<u8> {
+    let to = repo.path.join(".git/restored-for-test");
+    restore_to(&repo.path, backup, &to);
+    let bytes = fs::read(&to).unwrap();
+    fs::remove_file(&to).unwrap();
+    bytes
+}
+
+/// Runs `run` with the injected fault; a simulated crash comes back as `Err`.
+fn with_fault<T>(
+    point: &'static str,
+    crash: bool,
+    run: impl FnOnce() -> T,
+) -> std::thread::Result<T> {
+    FAULT.set(Some((point, crash)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    FAULT.set(None);
+    result
+}
+
+/// A conflict whose file the user already edited by hand before opening the resolver.
+fn edited_conflict(edited: &[u8]) -> (TempRepo, String) {
+    let repo = text_conflict("a\nx\nz\n", "a\ncurrent\nz\n", "a\nincoming\nz\n");
+    fs::write(repo.path.join("f.txt"), edited).unwrap();
+    let (token, ..) = ready(&repo, "f.txt");
+    (repo, token)
+}
+
+const EDITED: &[u8] = b"a\n<<<<<<< HEAD\ncurrent\nmy own fix, kept by hand\n>>>>>>> incoming\nz\n";
+
+#[test]
+fn backs_up_edits_made_by_hand_before_the_conflict_was_shown() {
+    let edits: [&[u8]; 5] = [
+        EDITED,
+        b"a\r\n<<<<<<< HEAD\r\ncurrent\r\n=======\r\nmine \xe9t\xe9 \xff\r\n",
+        b"a\ncurrent\nincoming\nz\npersonal note without a final newline",
+        b"\0binary\0bytes\0",
+        b"",
+    ];
+    for (index, edited) in edits.into_iter().enumerate() {
+        let (repo, token) = edited_conflict(edited);
+        let stage = index % 2 == 0;
+        apply(
+            &repo.path,
+            b"f.txt",
+            &token,
+            &blocks(vec![keep(&[0], &[0], false)]),
+            stage,
+        )
+        .unwrap();
+        let result = b"a\ncurrent\nincoming\nz\n";
+        assert_eq!(read(&repo, "f.txt"), result);
+        if stage {
+            assert_staged(&repo, "f.txt", result);
+        } else {
+            assert_eq!(stages(&repo, "f.txt").lines().count(), 3, "not staged");
+        }
+        let found = backups_of(&repo.path, b"f.txt");
+        assert_eq!(found.len(), 1);
+        let backup = &found[0];
+        assert_eq!(restored(&repo, backup), edited, "edit {index}");
+        assert_eq!(backup.description["size"], edited.len().to_string());
+        assert_eq!(backup.description["path"], "f.txt");
+        assert_eq!(
+            backup.description["action"],
+            if stage {
+                "write-and-stage"
+            } else {
+                "write-only"
+            }
+        );
+        // Not in the working tree, the index or the status.
+        let status = repo.text(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ]);
+        assert!(!status.contains("gitmiro"), "{status}");
+        assert!(!repo.text(&["ls-files", "--stage"]).contains("gitmiro"));
+        // Putting it back in place is safe only while the file holds what GitMiro wrote.
+        assert!(unchanged_since_written(&repo.path, "f.txt", backup));
+        restore_to(&repo.path, backup, &repo.path.join("f.txt"));
+        assert_eq!(read(&repo, "f.txt"), edited);
+        assert!(!unchanged_since_written(&repo.path, "f.txt", backup) || edited == result);
+    }
+}
+
+#[test]
+fn keeps_one_backup_per_resolution_in_the_linked_worktree_git_directory() {
+    let repo = TempRepo::new();
+    repo.commit_file("f.txt", "a\nx\n", "base");
+    repo.git(&["branch", "incoming"]);
+    repo.commit_file("f.txt", "a\ncurrent\n", "current");
+    repo.git(&["checkout", "--quiet", "incoming"]);
+    repo.commit_file("f.txt", "a\nincoming\n", "incoming");
+    repo.git(&["checkout", "--quiet", "main"]);
+    let linked = repo.path.join("linked");
+    repo.git(&[
+        "worktree", "add", "--quiet", "-b", "other", "linked", "main",
+    ]);
+    let merge = crate::git_command()
+        .arg("-C")
+        .arg(&linked)
+        .args(["merge", "--no-edit", "incoming"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the merge must conflict");
+    assert!(linked.join(".git").is_file(), "a linked worktree");
+    for round in 0..2 {
+        fs::write(linked.join("f.txt"), format!("edited by hand {round}\n")).unwrap();
+        let ConflictBlocks::Ready { token, .. } = conflict_blocks(&linked, b"f.txt").unwrap()
+        else {
+            panic!("ready");
+        };
+        apply(
+            &linked,
+            b"f.txt",
+            &token,
+            &blocks(vec![keep(&[0], &[], false)]),
+            false,
+        )
+        .unwrap();
+    }
+    let found = backups_of(&linked, b"f.txt");
+    assert_eq!(found.len(), 2);
+    for (round, backup) in found.iter().enumerate() {
+        assert!(
+            backup.original.starts_with(
+                repo.path
+                    .join(".git/worktrees/linked/gitmiro/conflict-backups")
+            ),
+            "{}",
+            backup.original.display()
+        );
+        let to = repo.path.join(format!(".git/restored-{round}"));
+        restore_to(&linked, backup, &to);
+        assert_eq!(
+            fs::read(&to).unwrap(),
+            format!("edited by hand {round}\n").as_bytes()
+        );
+    }
+    assert!(
+        !repo.path.join(".git/gitmiro").exists(),
+        "nothing in the main worktree's folder"
+    );
+}
+
+#[test]
+fn refuses_when_the_backup_folder_cannot_be_created() {
+    let (repo, token) = edited_conflict(EDITED);
+    // A file where GitMiro's folder goes.
+    fs::write(repo.path.join(".git/gitmiro"), b"in the way").unwrap();
+    let error = refused(
+        &repo,
+        "f.txt",
+        &token,
+        blocks(vec![keep(&[0], &[], false)]),
+        true,
+    );
+    assert!(
+        error.contains("backup folder") && error.contains("nothing was written"),
+        "{error}"
+    );
+    assert_eq!(read(&repo, "f.txt"), EDITED);
+    fs::remove_file(repo.path.join(".git/gitmiro")).unwrap();
+    apply(
+        &repo.path,
+        b"f.txt",
+        &token,
+        &blocks(vec![keep(&[0], &[], false)]),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        restored(&repo, &backups_of(&repo.path, b"f.txt")[0]),
+        EDITED
+    );
+}
+
+#[test]
+fn refuses_when_the_backup_folder_cannot_be_written() {
+    let (repo, token) = edited_conflict(EDITED);
+    let dir = repo.path.join(".git/gitmiro/conflict-backups");
+    fs::create_dir_all(&dir).unwrap();
+    #[cfg(windows)]
+    let (deny, allow) = {
+        // Everyone (S-1-1-0) may not add a file or a folder.
+        let icacls = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("icacls")
+                    .arg(&dir)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        (
+            move || icacls(&["/deny", "*S-1-1-0:(WD,AD)"]),
+            move || icacls(&["/remove:d", "*S-1-1-0"]),
+        )
+    };
+    #[cfg(unix)]
+    let (deny, allow) = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        (move || mode(0o500), move || mode(0o700))
+    };
+    deny();
+    if fs::write(dir.join("probe"), b"").is_ok() {
+        allow();
+        eprintln!("skipped: permissions are not enforced here (running as root)");
+        return;
+    }
+    let error = refused(
+        &repo,
+        "f.txt",
+        &token,
+        blocks(vec![keep(&[0], &[], false)]),
+        true,
+    );
+    allow();
+    assert!(
+        error.starts_with("Could not back up the file") && error.contains("nothing was written"),
+        "{error}"
+    );
+    assert_eq!(read(&repo, "f.txt"), EDITED);
+}
+
+/// Unix only: a folder others can read is not private; GitMiro refuses rather than widen who sees the file.
+#[cfg(unix)]
+#[test]
+fn refuses_a_backup_folder_others_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, token) = edited_conflict(EDITED);
+    let dir = repo.path.join(".git/gitmiro/conflict-backups");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = refused(
+        &repo,
+        "f.txt",
+        &token,
+        blocks(vec![keep(&[0], &[], false)]),
+        true,
+    );
+    assert!(error.contains("not private"), "{error}");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    apply(
+        &repo.path,
+        b"f.txt",
+        &token,
+        &blocks(vec![keep(&[0], &[], false)]),
+        true,
+    )
+    .unwrap();
+    let backup = &backups_of(&repo.path, b"f.txt")[0];
+    for file in [
+        backup.original.clone(),
+        backup.original.with_extension("txt"),
+    ] {
+        assert_eq!(
+            fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn a_failed_or_interrupted_backup_write_changes_nothing() {
+    let (repo, token) = edited_conflict(EDITED);
+    let choice = || blocks(vec![keep(&[0], &[], false)]);
+    // Fails while the temporary file is half written: it is removed, nothing is published.
+    let error = with_fault("backup-write", false, || {
+        refused(&repo, "f.txt", &token, choice(), true)
+    })
+    .unwrap();
+    assert!(error.starts_with("Could not back up the file"), "{error}");
+    // Simulated crash at the same point: the incomplete temporary file stays, never under a published name.
+    let before = state(&repo);
+    assert!(
+        with_fault("backup-write", true, || apply(
+            &repo.path,
+            b"f.txt",
+            &token,
+            &choice(),
+            true
+        ))
+        .is_err()
+    );
+    let after = state(&repo);
+    assert_eq!(after.backups.len(), 1);
+    assert!(
+        after.backups[0].ends_with(".orig.tmp"),
+        "{:?}",
+        after.backups
+    );
+    assert_eq!(
+        State {
+            backups: Vec::new(),
+            ..after
+        },
+        before,
+        "no change but the temporary file"
+    );
+    assert!(
+        backups_of(&repo.path, b"f.txt").is_empty(),
+        "an incomplete backup is never listed"
+    );
+    // The next resolution works and is backed up completely.
+    apply(&repo.path, b"f.txt", &token, &choice(), true).unwrap();
+    assert_eq!(
+        restored(&repo, &backups_of(&repo.path, b"f.txt")[0]),
+        EDITED
+    );
+}
+
+#[test]
+fn never_replaces_a_backup_with_the_same_name() {
+    let repo = TempRepo::new();
+    let dir = repo.path.join(".git");
+    write_new(&dir, "same.orig", b"first").unwrap();
+    let error = write_new(&dir, "same.orig", b"second").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(dir.join("same.orig")).unwrap(), b"first");
+    assert!(
+        !dir.join("same.orig.tmp").exists(),
+        "temporary file removed"
+    );
+}
+
+#[test]
+fn a_failure_after_the_backup_leaves_the_file_and_index_and_keeps_the_backup() {
+    let (repo, token) = edited_conflict(EDITED);
+    let before = state(&repo);
+    let error = with_fault("before-write", false, || {
+        apply(
+            &repo.path,
+            b"f.txt",
+            &token,
+            &blocks(vec![keep(&[0], &[], false)]),
+            true,
+        )
+    })
+    .unwrap()
+    .err()
+    .expect("must fail");
+    assert!(
+        error.contains("previous content was put back") && error.contains("backed up as"),
+        "{error}"
+    );
+    let after = state(&repo);
+    assert_eq!(
+        State {
+            backups: before.backups.clone(),
+            ..after
+        },
+        before
+    );
+    assert_eq!(
+        restored(&repo, &backups_of(&repo.path, b"f.txt")[0]),
+        EDITED
+    );
+}
+
+#[test]
+fn a_write_that_fails_midway_puts_the_file_back_and_keeps_the_backup() {
+    let (repo, token) = edited_conflict(EDITED);
+    let before = state(&repo);
+    let error = with_fault("mid-write", false, || {
+        apply(
+            &repo.path,
+            b"f.txt",
+            &token,
+            &blocks(vec![keep(&[0], &[], false)]),
+            true,
+        )
+    })
+    .unwrap()
+    .err()
+    .expect("must fail");
+    assert!(error.contains("previous content was put back"), "{error}");
+    let after = state(&repo);
+    assert_eq!(
+        State {
+            backups: before.backups.clone(),
+            ..after
+        },
+        before
+    );
+    assert_eq!(
+        restored(&repo, &backups_of(&repo.path, b"f.txt")[0]),
+        EDITED
+    );
+}
+
+/// A simulation, not an observed crash: a panic halfway through the write skips the code that puts the old bytes
+/// back, leaving the file part new, part old, as a crash would (the index lock is still removed while unwinding).
+#[test]
+fn a_simulated_crash_while_writing_leaves_a_recoverable_backup() {
+    let (repo, token) = edited_conflict(EDITED);
+    let conflict = stages(&repo, "f.txt");
+    assert!(
+        with_fault("mid-write", true, || {
+            apply(
+                &repo.path,
+                b"f.txt",
+                &token,
+                &blocks(vec![keep(&[0], &[], false)]),
+                true,
+            )
+        })
+        .is_err()
+    );
+    let partial = read(&repo, "f.txt");
+    assert!(
+        partial != EDITED && partial != b"a\ncurrent\nz\n",
+        "the file is left partial"
+    );
+    assert_eq!(
+        stages(&repo, "f.txt"),
+        conflict,
+        "the conflict is still in the index"
+    );
+    let backup = &backups_of(&repo.path, b"f.txt")[0];
+    assert!(!unchanged_since_written(&repo.path, "f.txt", backup));
+    assert_eq!(restored(&repo, backup), EDITED);
+}
+
+#[test]
+fn a_failed_staging_keeps_the_written_file_and_the_backup() {
+    let (repo, token) = edited_conflict(EDITED);
+    let conflict = stages(&repo, "f.txt");
+    let error = with_fault("stage", false, || {
+        apply(
+            &repo.path,
+            b"f.txt",
+            &token,
+            &blocks(vec![keep(&[0], &[], false)]),
+            true,
+        )
+    })
+    .unwrap()
+    .err()
+    .expect("must fail");
+    assert!(
+        error.starts_with("The resolution was written to the file but not staged")
+            && error.contains("backed up as"),
+        "{error}"
+    );
+    assert_eq!(read(&repo, "f.txt"), b"a\ncurrent\nz\n");
+    assert_eq!(stages(&repo, "f.txt"), conflict);
+    assert!(!repo.path.join(".git/index.lock").exists());
+    let backup = &backups_of(&repo.path, b"f.txt")[0];
+    assert!(unchanged_since_written(&repo.path, "f.txt", backup));
+    assert_eq!(restored(&repo, backup), EDITED);
+}
+
+/// Windows only: another program holding the file open for writing makes the open fail before any backup.
+#[cfg(windows)]
+#[test]
+fn refuses_while_another_program_has_the_file_open_for_writing() {
+    let (repo, token) = edited_conflict(EDITED);
+    let holder = fs::OpenOptions::new()
+        .write(true)
+        .open(repo.path.join("f.txt"))
+        .unwrap();
+    let error = refused(
+        &repo,
+        "f.txt",
+        &token,
+        blocks(vec![keep(&[0], &[], false)]),
+        false,
+    );
+    drop(holder);
+    assert!(
+        error.contains("Another program has the file open"),
+        "{error}"
+    );
+}
+
+#[test]
+fn formats_backup_times_in_utc() {
+    use std::time::Duration;
+    assert_eq!(utc(Duration::ZERO), "19700101T000000.000Z");
+    assert_eq!(
+        utc(Duration::from_millis(951_782_400_250)),
+        "20000229T000000.250Z"
+    );
+    assert_eq!(
+        utc(Duration::from_secs(1_798_761_599)),
+        "20261231T235959.000Z"
+    );
 }
 
 #[test]

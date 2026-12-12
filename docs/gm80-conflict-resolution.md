@@ -29,8 +29,8 @@ Differences kept on purpose:
   those files byte for byte.
 - Markers: also `|||||||` (diff3 base marker), and only when followed by a space or the end of the line, so
   `<<<<<<<x` or `a <<<<<<< b` are text; `=======` alone stays text (Markdown underline), as in Kotlin.
-- Writing goes through a snapshot token, `index.lock` and an exclusive file handle (below), not `write` + `add` +
-  `checkout`.
+- Writing goes through a snapshot token, `index.lock`, an exclusive file handle and a durable backup of the file's bytes
+  (below), not `write` + `add` + `checkout`.
 
 ## Reconstruction algorithm
 
@@ -114,21 +114,113 @@ limited to the open repository by `in_open_repository`):
 4. Under the lock, reads the stages again: no well-behaved Git process (CLI, VS Code's Git, GitMiro) can change them
    until the lock is gone.
 5. Writes the result as a blob (`git hash-object -w --no-filters --stdin`) and gets its checkout form from Git itself
-   (`git cat-file --filters --path=<path>`: `core.autocrlf`, `eol`, `working-tree-encoding`, `ident`).
+   (`git cat-file --filters --path=<path>`: `core.autocrlf`, `eol`, `working-tree-encoding`, `ident`). Prepares the
+   backup: creates its folder and its description (every Git call of the backup is made here, before the file is
+   opened).
 6. Opens the file for read and write (on Windows with `FILE_SHARE_READ` only and `FILE_FLAG_OPEN_REPARSE_POINT`),
-   refuses a link or a folder, reads it and compares the bytes with those of step 1; then writes in place, truncates,
-   `fsync`. A write error after it started puts the previous bytes back (best effort) and says where the resolution is.
+   refuses a link or a folder, reads it and compares the bytes with those of step 1. Then backs up the bytes just read
+   through that handle and reads the backup back (next section): any failure refuses with "Could not back up the file
+   ...; nothing was written", before the file or the index is touched. Then writes in place, truncates, `fsync`. A
+   write error after it started puts the previous bytes back (best effort) and names the resolution blob and the
+   backup.
 7. Without `stage`: removes the lock; the conflict stays in the index ("Write file only").
    With `stage`: copies the index, runs `git update-index -z --index-info` on the copy (`GIT_INDEX_FILE`) to make the
    blob the only (stage 0) entry, checks the copy's stages, renames it over the index, removes the lock. The staged
    content is the blob of step 5, never re-read from the worktree; no `git add` runs.
 8. Returns the new status.
 
+## Backup of the replaced bytes
+
+Why: the snapshot token only proves the file did not change **since it was shown**. A file the user had already partly
+fixed by hand (in VS Code, say) before opening the resolver reads the same at apply time, and the resolution, rebuilt
+from the index stages, replaces those edits. Every resolution by blocks therefore keeps the exact bytes it replaces.
+
+Where: `git rev-parse --path-format=absolute --git-path gitmiro/conflict-backups`, i.e. `.git/gitmiro/conflict-backups/`
+for a main working tree and `.git/worktrees/<name>/gitmiro/conflict-backups/` for a linked worktree (where `.git` is a
+file; tested). Never in the working tree, and never in the old Kotlin/Gitnuro folders. Git does not track, list or
+stage anything in the Git directory (tested: `status --porcelain --untracked-files=all --ignored`, `ls-files --stage`,
+the app's status lists).
+
+What, per resolution (`<id>` = `<UTC time, ISO 8601 basic>-<process id>-<counter>`, e.g.
+`20261212T134557.129Z-45212-2`, so names sort by time):
+
+- `<id>.orig`: the file's exact bytes before the resolution (whatever they hold: markers, edits, bytes that are not
+  UTF-8, NUL), as read through the opened handle after the byte check.
+- `<id>.txt`: the description, one `key value` per line:
+
+```
+gitmiro-conflict-backup 1
+id 20261212T134557.129Z-45212-2
+created 20261212T134557.129Z
+repository <repository root, escaped>
+path edited.txt                  (display, escaped)
+path-hex 6564697465642e747874    (the Git path bytes, lossless)
+size 111
+object <git hash-object --no-filters of the .orig bytes>
+written-object <git hash-object --no-filters of the bytes GitMiro writes>
+action write-and-stage | write-only
+```
+
+How it is written (`Backup::prepare`, `Backup::save`, `write_new` in `conflict_blocks.rs`):
+
+1. Before the file is opened: the folder is created (Unix: `0700`; refused if it is a link, not a folder, or readable
+   by group or others), the id and the description are computed (`rev-parse`, two `hash-object` without `-w`).
+2. After the byte check, for `.orig` then `.txt`: a new temporary file `<name>.tmp` (`create_new`, Unix mode `0600`),
+   the bytes, `fsync`, then a **hard link** to the final name, which fails if the name exists (a rename would
+   replace it); the temporary file is then removed. A published name therefore only ever holds complete, flushed
+   bytes, and the `.txt`, published last, marks a complete backup. On Unix the folder is `fsync`ed after the links.
+3. Both files are read back and compared with the bytes; then the working tree file is written.
+
+Any failure in 1-3 refuses the resolution with nothing written to the file or the index (tested for each). A name
+collision cannot replace an earlier backup (exclusive link; tested). A file system without hard links (FAT, some
+network shares) refuses the resolution rather than write without a backup. Error messages name the backup path and
+id, never file content. A git blob alone is not used as the backup: unreferenced, `git gc` would prune it.
+
+Kept until deleted by hand: GitMiro never deletes a backup, not even after a successful resolution, since the edits it
+holds may be found missing only later. Each backup is at most the 2 MiB working tree limit. Cleaning up: delete the
+`<id>.orig`/`<id>.txt` pairs no longer needed (a `*.tmp` is an unfinished backup left by a crash and holds no complete
+data), or the whole `gitmiro` folder.
+
+The success message says "Its previous content is backed up in gitmiro/conflict-backups in the Git folder"; the
+confirmation dialog says the same before writing; failures after the backup name it.
+
+### Restoring a backup
+
+No interface; with Git and a shell, in the repository (Git Bash shown; PowerShell works the same with `Select-String`
+and `Copy-Item`):
+
+```bash
+dir=$(git rev-parse --path-format=absolute --git-path gitmiro/conflict-backups)
+grep -l '^path edited.txt$' "$dir"/*.txt            # the backups of that path, oldest first (or match path-hex)
+cat "$dir/<id>.txt"
+git hash-object --no-filters "$dir/<id>.orig"        # 1. integrity: must print the `object` line
+cp "$dir/<id>.orig" /tmp/edited.before-gitmiro       # 2. restore to a separate place, compare or merge by hand
+git hash-object --no-filters -- edited.txt           # 3. put it back in place only if this prints `written-object`
+cp "$dir/<id>.orig" edited.txt                       #    (the file still holds exactly what GitMiro wrote)
+```
+
+Step 3 keeps a restore from causing a second loss: if the file changed since GitMiro wrote it, copy the backup
+elsewhere and merge by hand. Putting the old bytes back does not touch the index: after "Write and stage", the
+resolution stays staged until the user stages again. The tests and the real-app driver run exactly this procedure.
+
+### Interruption while writing
+
+- Before the backup is published (crash or error while writing it): nothing was written to the file or the index; an
+  incomplete `<name>.tmp` may stay, never under a published name, and is not a backup.
+- After the backup, during the in-place write: an error puts the previous bytes back from memory; a crash can leave
+  the file part new, part old. The backup then holds the exact previous bytes (its `written-object` no longer matches
+  the file), the conflict is still in the index (`git checkout -m -- <path>` writes the markers again) and the
+  resolution blob is in the object database. A crash while the lock is held leaves `.git/index.lock`, as an
+  interrupted Git does.
+- After the write, if staging fails: the file holds the resolution, the conflict stays in the index, the error says
+  "written to the file but not staged ... backed up as <path>".
+
 ### Staging and confirmation
 
 Nothing is written before the modal confirmation. It focuses **Cancel**; Escape cancels; it states the path, the
 number of lines, CRLF when relevant, that **Write and stage** stages the file (conflict resolved in the index) and that
-**Write file only** leaves the conflict in the index, and that nothing is written if the conflict changed.
+**Write file only** leaves the conflict in the index, that nothing is written if the conflict changed, and that the
+file's current content is backed up first.
 
 ## Refused or dedicated cases
 
@@ -170,6 +262,8 @@ What is guaranteed:
   rename or delete it (no write or delete sharing): an editor saving at that moment gets a sharing error, not a lost
   write. Inside GitMiro, writers are serialized by `AppState.mutation`.
 - Staging never reads the worktree: what is staged is exactly the confirmed result.
+- The bytes a resolution replaces (edits made by hand before the resolver opened included) are durably backed up and
+  read back before the file is written, for "Write and stage" and "Write file only" alike.
 
 Limits (not hidden):
 
@@ -178,13 +272,22 @@ Limits (not hidden):
   and the conflict stays in the index; the error says "written to the file but not staged". Reloading and staging again
   works (tested).
 - Between step 1 (token) and step 6 (byte comparison) another program may change the file; step 6 catches it. On
-  Linux/macOS, locks are advisory: between the byte comparison and the end of the write (microseconds), a program that
-  does not take part could still write; that write would be overwritten. A parent folder replaced by a link between the
+  Linux/macOS, locks are advisory: between the byte comparison and the end of the write (the backup's file writes and
+  `fsync`s, then the write: milliseconds), a program that does not take part could still write; that write would be
+  overwritten. The backup holds the bytes of the comparison, not that late write. A parent folder replaced by a link between the
   path walk and the open is not detected on Unix (no `O_NOFOLLOW`/`openat` walk in std).
 - A process that ignores `index.lock` can change the index meanwhile; Git CLI offers no stronger primitive.
-- A crash in the middle of the in-place write can leave a partial file; the conflict is then still in the index
-  (`git checkout -m -- <path>` writes the markers again) and the resolution blob is in the object database. A crash
-  while the lock is held leaves `.git/index.lock`, as an interrupted Git does.
+- A crash in the middle of the in-place write can leave a partial file (the write is in place, not a rename, to keep
+  the Windows exclusive handle); the previous bytes are then in the backup (see "Interruption while writing").
+- Backups: durability relies on `fsync` of each file and, on Unix, of the folder. On Windows the folder itself is not
+  flushed (std cannot open a folder for that); the hard link is an NTFS metadata change, journaled. The read back
+  after writing may come from the OS cache, not the disk. On Windows the folder inherits the access rights of the Git
+  directory (no Windows ACL API without a new dependency); those already guard every committed version of the file, but
+  GitMiro does not narrow them. On Unix it is `0700`/`0600` and refused otherwise; a process of the same user (or root)
+  can read or delete backups on every system.
+- No guarantee holds against a process that bypasses the file sharing modes, `index.lock` or the file system's rights.
+- The whole-side resolution (Keep current / Keep incoming, `git checkout --ours/--theirs` then `git add`) is unchanged
+  and makes no backup: edits made by hand before it are replaced, as before GM-80.
 - Refusals after step 3 can leave one unreferenced blob (the result) in the object database; `git gc` prunes it.
 
 ## Tests
@@ -200,28 +303,32 @@ Rust (`conflict_blocks_tests.rs`, real merges in throwaway repositories). Each r
 | Refused, index and file unchanged | read-only file (permission denied, no lock left) |
 | Unsupported, whole-side still works | binary, over 512 KiB, modify/delete, `filter=lfs`, `-merge`; symlink, gitlink and both-deleted index entries |
 | Partial failure (Windows) | index held without delete sharing: file written, stages kept, no lock or index copy left, "written but not staged"; a fresh read then stages it |
-| Pure | marker shapes, merge of overlapping/touching/identical edits, hunk ranges, line joining |
+| Backup, edits made before reading | `backs_up_edits_made_by_hand_before_the_conflict_was_shown`: five hand edits made before `get_conflict_blocks` (kept and removed markers with personal text, CRLF with Latin-1 bytes, no final newline, NUL bytes, empty), resolved alternately with Write and stage / Write file only; result and stages checked; exactly one backup found by the documented procedure, integrity checked with `git hash-object --no-filters`, restored to a temporary file and compared **byte for byte** with the edited file; not in status (untracked, ignored) or the index; in-place restore allowed only while `written-object` matches, then the file holds the edit again |
+| Backup location | linked worktree (`.git` is a file): two resolutions, two backups under `.git/worktrees/linked/gitmiro/conflict-backups`, each restored exactly, nothing in the main worktree's folder |
+| Backup refused, nothing changed | backup folder cannot be created (a file in its place); folder not writable (Windows: `icacls /deny` Everyone add-file; Unix: `0500`); Unix folder readable by others (`0755`: "not private"; then files are `0600`); backup write fails halfway (temporary file removed); another program has the file open for writing (Windows: refused before any backup). Every refusal in this file also checks that the backup folder did not change |
+| Backup, simulated faults | deterministic fault points (`FAULT`, tests only). A "crash" is a panic at that point: the error handling after it does not run, but destructors do (the index lock is removed, unlike a real crash); no real crash was run. Crash while writing the backup: incomplete `.orig.tmp` left, nothing published, nothing else changed, the next resolution works. Error after the backup, before writing: file and index unchanged, backup restorable. Error halfway through the write: previous bytes put back, backup restorable. Crash halfway through the write: file left partial, conflict still in the index, `written-object` does not match, backup restorable exactly. Staging fails after the write: file written, stages kept, no lock, backup restorable. Name collision: `write_new` never replaces an existing name |
+| Pure | marker shapes, merge of overlapping/touching/identical edits, hunk ranges, line joining, backup times (UTC, leap day) |
 
 Frontend (`tests/conflict-blocks.test.mjs`, node:test): whole choices and order (Kotlin `ConflictFileTest` file),
 neither vs undecided, line picking and order, empty side, markers, edit text, draft restore.
 
-Results on the final code:
+Results on the final code (with the backup fix):
 
-| Check | Windows 11 (reference) | WSL2 Ubuntu (Git 2.43) |
+| Check | Windows 11 (reference, rustc 1.94) | WSL2 Ubuntu (Git 2.43, newer rustc) |
 |---|---|---|
 | `npm test` | 33/33 | not run |
 | `npm run build` | ok | not run |
-| `cargo fmt --check` | ok | not run |
-| `cargo clippy --all-targets -- -D warnings` | ok | not run |
-| `cargo test` | 121 passed, 1 ignored (the JGit evidence printer); the symbolic link test skips itself (no Developer Mode) | 120 passed, 1 failed, 1 ignored: the failure is the known GM-70 clone test that fails on Git 2.43's wording (unrelated, failed before GM-80); all 27 GM-80 tests pass, the symbolic link test included |
+| `cargo fmt --check` | ok | ok |
+| `cargo clippy --all-targets -- -D warnings` | ok | 2 errors from lints of the newer toolchain (`chunks_exact_to_as_chunks` in `attributes`, `byte_char_slices` in `conflict_marker_line`), both on GM-80 code that predates the backup fix; none on the backup code. Not changed here |
+| `cargo test` | 133 passed, 1 ignored (the JGit evidence printer); 40/40 GM-80 tests run; the symbolic link test skips itself (no Developer Mode) | 132 passed, 1 failed, 1 ignored: the failure is the known GM-70 clone test that fails on Git 2.43's wording (unrelated, failed before GM-80); 39/39 GM-80 tests pass (the Unix set: symbolic link and folder-mode tests included, Windows-only ones excluded) |
 
 ### Real application (Windows 11, release exe, WebView2)
 
 `docs/gm80/e2e-conflicts.mjs` launches the release build with an isolated WebView2 profile and global Git config,
 drives it over the DevTools protocol with real key events, and checks files and index with Git after each step.
-Result: **44/44** (`docs/gm80/e2e-result.txt`), screenshots in `docs/gm80/screenshots/`:
+Result: **62/62** (`docs/gm80/e2e-result.txt`), screenshots in `docs/gm80/screenshots/`:
 
-1. A merge with three conflicting files; `conflict.txt` has three blocks: Keep current / Keep incoming still shown,
+1. A merge with four conflicting files; `conflict.txt` has three blocks: Keep current / Keep incoming still shown,
    "3 of 3 blocks left to resolve", Apply disabled.
 2. Enter on a block button, Tab to the next, Space on a line checkbox; the preview follows; file and stages unchanged.
 3. Neither removes both sides and counts as decided.
@@ -232,7 +339,15 @@ Result: **44/44** (`docs/gm80/e2e-result.txt`), screenshots in `docs/gm80/screen
    conflicts and the neighbour file untouched, no `index.lock` left.
 6. `external.txt`: while the confirmation is open, another program rewrites the file; Write and stage is refused with
    an alert, the external content and the stages are kept, focus on Reload conflict, choices kept; Reload keeps them
-   (identical blocks); Write file only then writes the file and keeps stages 1/2/3 (still conflicting).
+   (identical blocks); Write file only then writes the file and keeps stages 1/2/3 (still conflicting). The refused
+   write made no backup; Write file only made one, restored exactly to the externally written content.
 7. The resolver in Light, Dark, Dark Blue and Custom (Kotlin README theme), choices kept across theme changes.
+8. `edited.txt`, partly fixed by hand **before GitMiro starts** (the first marker and the current side kept, the rest
+   replaced by personal text with a byte that is not UTF-8, a `>>>>>>>` line kept): its two blocks come from the index
+   stages; choices by Enter write nothing; the confirmation opens on Cancel and mentions the backup; Tab, Tab reaches
+   Write and stage, Enter; the activity says the previous content is backed up; the file and stage 0 hold the chosen
+   blocks; one backup (`write-and-stage`, 111 bytes), integrity checked with `git hash-object --no-filters`, restored
+   to a temporary file **equal byte for byte** to the hand-edited file; `written-object` matches the file; no backup in
+   `git status --ignored`, the index or the app's status lists; no `index.lock` left.
 
 Not run: the real app on macOS or Linux (no display here); the Unix-only paths are covered by `cargo test` in WSL.

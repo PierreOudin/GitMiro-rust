@@ -9,7 +9,8 @@
 //!
 //! Writing is guarded by a snapshot token (stages, working tree bytes, attributes) computed again before anything is
 //! written, then by Git's own `index.lock`, held while the stages are checked, the file is written and the index is
-//! replaced.
+//! replaced. The file's bytes are backed up durably in the Git directory before they are replaced, since they may hold
+//! edits made by hand before the conflict was shown.
 
 use crate::{
     Collect, ConflictStage, MAX_GIT_STDOUT_BYTES, RepositoryStatus, check_git_path, execute_ok,
@@ -193,11 +194,20 @@ pub(crate) fn apply(
     // working-tree-encoding, ident), converted by Git itself.
     let blob = object_id(root, &content, true)?;
     let on_disk = checkout_form(root, path_bytes, &blob)?;
-    replace_file(&conflict.file, &conflict.worktree, &on_disk, &blob)?;
+    // The file's bytes, possibly edited by hand before the conflict was shown, are kept before anything is replaced:
+    // described now, saved from the bytes read again through the opened (on Windows, locked) handle.
+    let backup = Backup::prepare(root, path_bytes, &conflict.worktree, &on_disk, stage)?;
+    let (handle, original) = open_checked(&conflict.file, &conflict.worktree)?;
+    let backup = backup.save(&original)?;
+    write_over(handle, &original, &on_disk, &blob, &backup)?;
     if stage {
         lock.commit(root, path_bytes, &conflict.mode, &blob)
             .map_err(|error| {
-                format!("The resolution was written to the file but not staged: {error}")
+                format!(
+                    "The resolution was written to the file but not staged: {error}. Its previous content is backed \
+                     up as {}",
+                    backup.display()
+                )
             })?;
     } else {
         drop(lock);
@@ -804,11 +814,11 @@ pub(crate) fn conflict_marker_line(bytes: &[u8]) -> Option<usize> {
         .map(|index| index + 1)
 }
 
-/// Writes `new` over the working tree file, which must still hold `expected`. On Windows the file is opened without
-/// sharing write or delete access, so no other program can write, replace or delete it from the check to the end of
-/// the write; elsewhere locks are advisory and the check and the write are only microseconds apart (see the doc). A
-/// write that fails after it started puts the expected bytes back.
-fn replace_file(file: &Path, expected: &[u8], new: &[u8], blob: &str) -> Result<(), String> {
+/// Opens the working tree file for writing and checks it still holds `expected`; returns the handle and the bytes read
+/// from it. On Windows the file is opened without sharing write or delete access, so no other program can write,
+/// replace or delete it until the handle is closed; elsewhere locks are advisory and the check and the write are only
+/// milliseconds apart (see the doc).
+fn open_checked(file: &Path, expected: &[u8]) -> Result<(fs::File, Vec<u8>), String> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true);
     #[cfg(windows)]
@@ -850,21 +860,248 @@ fn replace_file(file: &Path, expected: &[u8], new: &[u8], blob: &str) -> Result<
     if current != expected {
         return Err(STALE.to_owned());
     }
-    let write = |handle: &mut fs::File, bytes: &[u8]| -> io::Result<()> {
+    Ok((handle, current))
+}
+
+/// Writes `new` over the opened file, which holds `old`. A write that fails after it started puts `old` back.
+fn write_over(
+    mut handle: fs::File,
+    old: &[u8],
+    new: &[u8],
+    blob: &str,
+    backup: &Path,
+) -> Result<(), String> {
+    let write = |handle: &mut fs::File, bytes: &[u8], faults: bool| -> io::Result<()> {
+        if faults {
+            fault("before-write")?;
+        }
         handle.rewind()?;
-        handle.write_all(bytes)?;
+        let (head, tail) = bytes.split_at(bytes.len() / 2);
+        handle.write_all(head)?;
+        if faults {
+            fault("mid-write")?;
+        }
+        handle.write_all(tail)?;
         handle.set_len(bytes.len() as u64)?;
         handle.sync_all()
     };
-    write(&mut handle, new).map_err(|error| {
-        let restored = write(&mut handle, expected).is_ok();
+    write(&mut handle, new, true).map_err(|error| {
+        let restored = write(&mut handle, old, false).is_ok();
         format!(
-            "Could not write the file ({}); {}. The conflict is still in the index and the resolution is saved as \
-             blob {blob}",
+            "Could not write the file ({}); {}. The conflict is still in the index, the resolution is saved as blob \
+             {blob} and the previous content is backed up as {}",
             error.kind(),
-            if restored { "its previous content was put back" } else { "it may be incomplete: `git checkout -m -- <file>` writes the conflict markers again" }
+            if restored {
+                "its previous content was put back"
+            } else {
+                "it may be incomplete"
+            },
+            backup.display()
         )
     })
+}
+
+/// Where the bytes a resolution replaces are kept: GitMiro's folder in the Git directory of this working tree (per
+/// linked worktree), never in the working tree, so Git never lists, tracks or stages them. Kept until deleted by hand.
+const BACKUP_DIR: &str = "gitmiro/conflict-backups";
+
+/// A backup of the working tree file: described before the file is opened (every Git call is made then), saved once
+/// the bytes read from the opened file are checked, so only file writes stand between the check and the write.
+struct Backup {
+    dir: PathBuf,
+    id: String,
+    description: String,
+}
+
+impl Backup {
+    /// Creates the folder and describes the backup of `original` (the checked bytes), to be replaced by `written`.
+    fn prepare(
+        root: &Path,
+        path_bytes: &[u8],
+        original: &[u8],
+        written: &[u8],
+        stage: bool,
+    ) -> Result<Self, String> {
+        use std::fmt::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = git_path(root, BACKUP_DIR).map_err(|error| {
+            format!("Could not find the backup folder ({error}); nothing was written")
+        })?;
+        private_dir(&dir)?;
+        let created = utc(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default());
+        let id = format!(
+            "{created}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut description = format!(
+            "gitmiro-conflict-backup 1\nid {id}\ncreated {created}\nrepository {}\npath {}\npath-hex ",
+            root.display().to_string().escape_debug(),
+            String::from_utf8_lossy(path_bytes).escape_debug()
+        );
+        for byte in path_bytes {
+            write!(description, "{byte:02x}").unwrap();
+        }
+        write!(
+            description,
+            "\nsize {}\nobject {}\nwritten-object {}\naction {}\n",
+            original.len(),
+            object_id(root, original, false)?,
+            object_id(root, written, false)?,
+            if stage {
+                "write-and-stage"
+            } else {
+                "write-only"
+            }
+        )
+        .unwrap();
+        Ok(Self {
+            dir,
+            id,
+            description,
+        })
+    }
+
+    /// Saves `original` as `<id>.orig` and the description as `<id>.txt`, then reads both back. Each is written to a
+    /// new private temporary file, flushed to disk, then published under its name by a hard link, which fails if the
+    /// name exists: a published name only ever holds complete bytes, and the `.txt` (published last) marks a complete
+    /// backup. Returns the backup's path without extension. Any failure refuses the resolution before the working
+    /// tree or the index is touched.
+    fn save(&self, original: &[u8]) -> Result<PathBuf, String> {
+        let failed = |step: &str, error: io::Error| {
+            format!(
+                "Could not back up the file before writing ({step}: {}); nothing was written",
+                error.kind()
+            )
+        };
+        let files = [
+            (format!("{}.orig", self.id), original),
+            (format!("{}.txt", self.id), self.description.as_bytes()),
+        ];
+        for (name, bytes) in &files {
+            write_new(&self.dir, name, bytes)
+                .map_err(|error| failed("writing the backup", error))?;
+        }
+        #[cfg(unix)]
+        fs::File::open(&self.dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| failed("flushing the backup folder", error))?;
+        for (name, bytes) in &files {
+            if fs::read(self.dir.join(name))
+                .map_err(|error| failed("checking the backup", error))?
+                != *bytes
+            {
+                return Err(
+                    "The backup does not read back as written; nothing was written".to_owned(),
+                );
+            }
+        }
+        Ok(self.dir.join(&self.id))
+    }
+}
+
+/// Creates the backup folder, private to the user on Unix (0700); refuses one that is a link or that others can read.
+/// On Windows it inherits the access rights of the Git directory, which already holds every version of the file.
+fn private_dir(dir: &Path) -> Result<(), String> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let not_private =
+        "The backup folder is not private (a link, or readable by others); nothing was written";
+    builder.create(dir).map_err(|error| {
+        format!(
+            "Could not create the backup folder ({}); nothing was written",
+            error.kind()
+        )
+    })?;
+    let metadata = fs::symlink_metadata(dir).map_err(|error| {
+        format!(
+            "Could not read the backup folder ({}); nothing was written",
+            error.kind()
+        )
+    })?;
+    if !metadata.is_dir() {
+        return Err(not_private.to_owned());
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::mode(&metadata) & 0o077 != 0 {
+        return Err(not_private.to_owned());
+    }
+    Ok(())
+}
+
+/// Creates `dir/name` holding `bytes`, never replacing a file (see `back_up`). The temporary file is removed on success
+/// and failure alike; only a crash leaves it, never under the published name.
+fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let temporary = dir.join(format!("{name}.tmp"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
+    let mut publish = || {
+        let (head, tail) = bytes.split_at(bytes.len() / 2);
+        file.write_all(head)?;
+        fault("backup-write")?;
+        file.write_all(tail)?;
+        file.sync_all()?;
+        fs::hard_link(&temporary, dir.join(name))
+    };
+    let published = publish();
+    drop(file);
+    let _ = fs::remove_file(&temporary);
+    published
+}
+
+/// A UTC time as ISO 8601 basic format with milliseconds (`20261212T130501.123Z`): sortable, and valid in file names.
+fn utc(since_epoch: std::time::Duration) -> String {
+    let seconds = since_epoch.as_secs();
+    // Days to civil date (Howard Hinnant's `civil_from_days`), for days after 1970.
+    let days = seconds / 86_400 + 719_468;
+    let (era, day_of_era) = (days / 146_097, days % 146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let time = seconds % 86_400;
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}.{:03}Z",
+        time / 3_600,
+        time % 3_600 / 60,
+        time % 60,
+        since_epoch.subsec_millis()
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test fault injection: the named point fails with an error, or panics when `true` (a simulated crash: the
+    /// error handling after that point does not run).
+    static FAULT: std::cell::Cell<Option<(&'static str, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A deterministic failure point for tests; nothing outside them.
+fn fault(point: &'static str) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some((at, crash)) = FAULT.get()
+        && at == point
+    {
+        assert!(!crash, "simulated crash at {point}");
+        return Err(io::Error::other("injected fault"));
+    }
+    let _ = point;
+    Ok(())
 }
 
 /// Git's `index.lock`, created exclusively as Git creates it: while it exists, no other Git process writes the index.
@@ -928,6 +1165,7 @@ impl IndexLock {
         if index_stages(root, path_bytes, Some(&copy))? != expected {
             return Err("Git did not stage the resolution as expected".to_owned());
         }
+        fault("stage").map_err(|error| error.to_string())?;
         fs::rename(&copy, &self.index)
             .map_err(|error| format!("Could not replace the index: {}", error.kind()))?;
         self.copy = None;

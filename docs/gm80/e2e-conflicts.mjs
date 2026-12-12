@@ -4,7 +4,7 @@
 // an existing one is copied aside first and put back at the end; a folder it had to create is removed.
 // usage: node docs/gm80/e2e-conflicts.mjs <exe> <workDir> <shotsDir>
 import { spawn, execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [exe, work, shots] = process.argv.slice(2);
@@ -18,7 +18,7 @@ const backup = join(work, "settings.backup.json");
 if (existsSync(settingsFile)) copyFileSync(settingsFile, backup);
 writeFileSync(join(work, "empty-gitconfig"), "");
 
-// Fixture: three files in conflict in one merge, and a neighbour no side changes.
+// Fixture: four files in conflict in one merge, and a neighbour no side changes.
 const repo = join(work, "conflicts-repo");
 mkdirSync(repo);
 const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -33,6 +33,7 @@ git("config", "commit.gpgsign", "false");
 write("conflict.txt", lines([]));
 write("second.txt", "one\ntwo\nthree\n");
 write("external.txt", lines([]));
+write("edited.txt", lines([]));
 write("keep.txt", "neighbour\n");
 git("add", ".");
 git("commit", "-q", "-m", "Base");
@@ -40,17 +41,40 @@ git("checkout", "-q", "-b", "incoming");
 write("conflict.txt", lines(side("incoming", ["beta", "zeta", "kappa"])));
 write("second.txt", "one\ntwo (incoming)\nthree\n");
 write("external.txt", lines(side("incoming", ["beta", "kappa"])));
+write("edited.txt", lines(side("incoming", ["beta", "kappa"])));
 git("commit", "-q", "-am", "Incoming side");
 git("checkout", "-q", "main");
 write("conflict.txt", lines(side("current", ["beta", "zeta", "kappa"])));
 write("second.txt", "one\ntwo (current)\nthree\n");
 write("external.txt", lines(side("current", ["beta", "kappa"])));
+write("edited.txt", lines(side("current", ["beta", "kappa"])));
 git("commit", "-q", "-am", "Current side");
-try { git("merge", "incoming"); } catch {} // three conflicts, left in progress
+try { git("merge", "incoming"); } catch {} // four conflicts, left in progress
+// edited.txt is partly fixed by hand before GitMiro starts: some markers kept, personal text, a byte that is not UTF-8.
+const handEdited = Buffer.concat([
+  Buffer.from(read("edited.txt").split("=======")[0]),
+  Buffer.from("my fix typed in another editor before opening GitMiro, caf"), Buffer.from([0xe9]), Buffer.from("\n>>>>>>> incoming\n"),
+]);
+writeFileSync(join(repo, "edited.txt"), handEdited);
 
 const stages = (name) => git("ls-files", "--stage", "--", name).trim();
 const snapshot = (name) => ({ file: read(name), stages: stages(name), lock: existsSync(join(repo, ".git", "index.lock")) });
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+// The documented restoration procedure: complete backups (a .txt description) of `name`, oldest first.
+const backupDir = () => git("rev-parse", "--path-format=absolute", "--git-path", "gitmiro/conflict-backups").trim();
+const backupsOf = (name) => {
+  if (!existsSync(backupDir())) return [];
+  return readdirSync(backupDir()).filter((file) => file.endsWith(".txt")).sort()
+    .map((file) => Object.fromEntries(readFileSync(join(backupDir(), file), "utf8").trim().split("\n").map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)])))
+    .filter((description) => description["path-hex"] === Buffer.from(name).toString("hex"));
+};
+/** Checks the backup's integrity with `git hash-object --no-filters`, then copies its bytes to a temporary file. */
+const restoreBackup = (description, to) => {
+  const original = join(backupDir(), `${description.id}.orig`);
+  if (git("hash-object", "--no-filters", original).trim() !== description.object) throw new Error("backup integrity");
+  copyFileSync(original, to);
+  return readFileSync(to);
+};
 
 const README_V108 = readFileSync(new URL("../../tests/fixtures/kotlin-readme-v1.0.8-theme.json", import.meta.url), "utf8");
 const CUSTOM = README_V108.replace('"FFFFFFFFF"', '"FFFFFFFF"');
@@ -169,7 +193,7 @@ try {
   await send("Page.reload");
   await waitFor("document.querySelector('.recent-repository')");
   await ev("document.querySelector('.recent-repository').click()");
-  check("fixture repository opens with three conflicts", await waitFor("document.querySelectorAll('.status-conflicting').length === 3"));
+  check("fixture repository opens with four conflicts", await waitFor("document.querySelectorAll('.status-conflicting').length === 4"));
   await saveTheme("light");
 
   // 1. Open a file with three blocks: whole-side buttons are still there, nothing is decided.
@@ -235,7 +259,7 @@ try {
   check("Escape closes it, focus back on Apply, nothing written",
     await waitFor("!document.querySelector('dialog[open]')") && (await active()) === "Apply resolution…" && same(snapshot("conflict.txt"), untouched));
   await confirmWrite("Write and stage");
-  check("activity announces the staged resolution", await waitFor("document.querySelector('.titlebar [role=status]').textContent === 'Resolution of conflict.txt written and staged'"));
+  check("activity announces the staged resolution", await waitFor("document.querySelector('.titlebar [role=status]').textContent.startsWith('Resolution of conflict.txt written and staged. Its previous content is backed up')"));
   check("file holds the edited result", read("conflict.txt") === edited);
   check("index holds it as the only stage", /^100644 [0-9a-f]{40} 0\tconflict.txt$/.test(stages("conflict.txt")) && git("show", ":0:conflict.txt") === edited);
   check("status lists it as staged", await waitFor(`[...document.querySelectorAll('.status-pane[aria-label="Staged changes"] code')].some(c => c.textContent === 'conflict.txt')`));
@@ -256,6 +280,7 @@ try {
   await ev(`${button("Write and stage")}.click()`);
   check("the write is refused with an alert", await waitFor("document.querySelector('.conflict-blocks [role=alert]')?.textContent.includes('changed since it was shown')"));
   check("the external edit is kept and nothing staged", same(snapshot("external.txt"), external));
+  check("a refused write makes no backup", backupsOf("external.txt").length === 0);
   check("focus moves to Reload conflict", await waitFor("document.activeElement?.id === 'conflict-reload'"));
   check("choices are kept after the refusal", (await text(".conflict-blocks-header [role=status]")) === "All 2 blocks resolved");
   await shot("7-refused-external-change");
@@ -266,7 +291,9 @@ try {
   const writtenOnly = "alpha\nbeta (incoming)\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota\nkappa (current)\n";
   check("Write file only writes the file", await waitFor("document.querySelector('.titlebar [role=status]').textContent.startsWith('Resolution written to external.txt')") && read("external.txt") === writtenOnly);
   check("Write file only stages nothing (stages 1, 2, 3 kept)", stages("external.txt") === external.stages);
-  check("the file is still listed as conflicting", await waitFor(`document.querySelectorAll('.status-conflicting').length === 2`));
+  check("the file is still listed as conflicting", await waitFor(`document.querySelectorAll('.status-conflicting').length === 3`));
+  check("Write file only backed up the external edit exactly", backupsOf("external.txt").length === 1
+    && restoreBackup(backupsOf("external.txt")[0], join(work, "restored-external")).equals(Buffer.from(vscode)));
 
   // 7. Themes: the resolver in Light (above), Dark, Dark Blue and Custom.
   check("third conflict opens", await openConflict("second.txt"));
@@ -278,6 +305,41 @@ try {
     await shot(`8-resolver-${mode.replace("_", "-")}`);
   }
   check("second.txt still untouched", same(snapshot("second.txt"), neighbours.second));
+
+  // 8. A file fixed partly by hand before GitMiro started: resolved by blocks, its hand-made bytes kept in a backup.
+  check("hand-edited file is still as edited", readFileSync(join(repo, "edited.txt")).equals(handEdited));
+  const editedStages = stages("edited.txt");
+  check("hand-edited conflict opens", await openConflict("edited.txt"));
+  check("two blocks from the index stages, whatever the file holds", (await text(".conflict-blocks-header [role=status]")) === "2 of 2 blocks left to resolve");
+  await ev(`${blockButton(1, "Incoming")}.focus()`);
+  await press("Enter");
+  await ev(`${blockButton(2, "Current")}.focus()`);
+  await press("Enter");
+  check("choosing by keyboard wrote nothing", readFileSync(join(repo, "edited.txt")).equals(handEdited) && stages("edited.txt") === editedStages && backupsOf("edited.txt").length === 0);
+  await ev(`${button("Apply resolution…")}.focus()`);
+  await press("Enter");
+  check("confirmation opens on Cancel and mentions the backup", await waitFor("document.querySelector('dialog[open]')") && (await active()) === "Cancel"
+    && (await text("#conflict-confirm-body")).includes("gitmiro/conflict-backups"));
+  await press("Tab");
+  await press("Tab");
+  check("Tab reaches Write and stage", (await active()) === "Write and stage");
+  await shot("9-confirm-backup");
+  await press("Enter");
+  const chosen = "alpha\nbeta (incoming)\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota\nkappa (current)\n";
+  check("activity says the previous content is backed up", await waitFor("document.querySelector('.titlebar [role=status]').textContent === 'Resolution of edited.txt written and staged. Its previous content is backed up in gitmiro/conflict-backups in the Git folder'"));
+  check("file holds the chosen blocks", read("edited.txt") === chosen);
+  check("index holds them as the only stage", /^100644 [0-9a-f]{40} 0\tedited.txt$/.test(stages("edited.txt")) && git("show", ":0:edited.txt") === chosen);
+  const editedBackups = backupsOf("edited.txt");
+  check("one backup of edited.txt, write-and-stage", editedBackups.length === 1 && editedBackups[0].action === "write-and-stage" && editedBackups[0].size === String(handEdited.length));
+  const restoredEdited = restoreBackup(editedBackups[0], join(work, "restored-edited"));
+  check("restored bytes equal the hand-edited file byte for byte", restoredEdited.equals(handEdited), `${restoredEdited.length} bytes`);
+  check("the file still holds what GitMiro wrote (safe to put the backup back)", git("hash-object", "--no-filters", "--", "edited.txt").trim() === editedBackups[0]["written-object"]);
+  const porcelain = git("status", "--porcelain", "--untracked-files=all", "--ignored");
+  check("no backup in Git status or the index", !porcelain.includes("gitmiro") && !git("ls-files", "--stage").includes("gitmiro"));
+  check("no backup in the status lists", await ev("return ![...document.querySelectorAll('.status-pane code')].some(c => c.textContent.includes('gitmiro'))"));
+  check("status lists edited.txt as staged", await waitFor(`[...document.querySelectorAll('.status-pane[aria-label="Staged changes"] code')].some(c => c.textContent === 'edited.txt')`));
+  check("no index.lock left after the backup", !existsSync(join(repo, ".git", "index.lock")));
+  await shot("10-edited-staged");
   await quit();
 } catch (error) {
   check("driver", false, error.message);

@@ -240,7 +240,8 @@ export function ConflictResolver({ path, blocks, draft, busy, error, onDraft, on
             </p>
             <p><strong>Write and stage</strong> also stages it: the conflict is then resolved in the index, ready to commit.</p>
             <p><strong>Write file only</strong> leaves the conflict in the index; stage the file later.</p>
-            <p className="muted">Nothing is written if the file, its index entries or its attributes changed since the conflict was loaded.</p>
+            <p className="muted">Nothing is written if the file, its index entries or its attributes changed since the conflict was loaded.
+              The file's current content, including any edits made by hand, is first backed up in the Git folder (<code>gitmiro/conflict-backups</code>).</p>
           </div>
           <footer>
             <button
