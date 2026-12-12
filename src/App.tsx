@@ -6,6 +6,22 @@ import { type CSSProperties, Fragment, useEffect, useLayoutEffect, useMemo, useR
 import { cloneDestination, cloneFolderName } from "./clone";
 import type { ConflictBlocks, ConflictDraft, Resolution, Side } from "./conflict-blocks";
 import { ConflictResolver } from "./ConflictResolver";
+import { type BranchPrompt, BranchDetails, BranchDialog } from "./BranchActions";
+import {
+  type Branch,
+  type BranchAction,
+  type Branches,
+  type Invoke,
+  actionBlocker,
+  branchBadges,
+  branchMutation,
+  createRequestGuard,
+  defaultUpstream,
+  headText,
+  readSnapshot,
+  runBranchMutation,
+  trackingName,
+} from "./branches";
 import { type Revealed, revealMessage } from "./reveal";
 import {
   type Hunk,
@@ -339,6 +355,12 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const statusRefreshRef = useRef(0);
   const repositoryHeadingRef = useRef<HTMLHeadingElement>(null);
   const recentRepositoryRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // GM-89: the branch list shown in the sidebar (each confirmation reads its own), and the open confirmation.
+  const [branches, setBranches] = useState<Branches | null>(null);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
+  const [branchPrompt, setBranchPrompt] = useState<BranchPrompt | null>(null);
+  const branchOpenerRef = useRef<HTMLElement | null>(null);
+  const [branchGuard] = useState(createRequestGuard);
 
   repositoryPathRef.current = repository?.path ?? null;
   fileDiffRef.current = fileDiff;
@@ -485,7 +507,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     path?: string,
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null,
   ) {
-    if (openingRef.current || committingRef.current) return;
+    if (openingRef.current || committingRef.current || changingStatusRef.current) return;
     openingRef.current = true;
     setOpening(true);
     setError(null);
@@ -508,6 +530,12 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       setCommitError(null);
       setIdentityPrompt(null);
       setRepository(opened);
+      // Branch answers still pending belong to the repository shown before, even when it is this one reopened.
+      branchGuard.setRepository(opened.path);
+      setBranches(null);
+      setBranchesError(null);
+      setBranchPrompt(null);
+      void loadBranches(opened.path);
       setOpenGeneration((generation) => generation + 1);
       setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
     } catch (error) {
@@ -582,21 +610,12 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       });
       // Opening another repository is blocked while committing; still never let a late result replace the visible one.
       if (repositoryPathRef.current !== targetPath) return;
-      setRepository(updated);
+      showSummary(updated);
       setActivity(`${amending ? "Amended" : "Committed"} ${updated.history_head?.slice(0, 7) ?? ""} on ${updated.branch}`);
-      // The history and status were replaced: earlier errors no longer apply either.
-      resetHistoryPaging();
-      setError(null);
-      setStatusError(null);
       setCommitMessage(updated.commit.draft);
       setIsAmend(false);
       setIdentityPrompt(null);
-      const selection = selectedDiffRef.current;
-      if (selection) {
-        const entry = updated.status[selection.group].find((candidate) => samePathBytes(candidate.path_bytes, selection.pathBytes));
-        if (entry) void viewFileDiff(entry, selection.group);
-        else closeFileDiff();
-      }
+      void loadBranches(targetPath); // the branch moved: its ahead/behind did too
     } catch (error) {
       const message = String(error);
       setCommitError(message);
@@ -611,6 +630,116 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     }
   }
 
+  // Shows a summary read after a commit or a branch action, keeping what the user was doing: the commit draft, the
+  // history filter while its reference still exists, and the open diff, which follows its file.
+  function showSummary(updated: RepositorySummary) {
+    setRepository(updated);
+    // The history and status were replaced: earlier errors no longer apply either.
+    resetHistoryPaging();
+    setError(null);
+    setStatusError(null);
+    setHistoryFilter((filter) => updated.history_refs.references.some((reference) => referenceKey(reference) === filter) ? filter : "");
+    const selection = selectedDiffRef.current;
+    if (selection) {
+      const entry = updated.status[selection.group].find((candidate) => samePathBytes(candidate.path_bytes, selection.pathBytes));
+      if (entry) void viewFileDiff(entry, selection.group);
+      else closeFileDiff();
+    }
+  }
+
+  // The sidebar's branch list; the last read wins, and none applies to another repository.
+  async function loadBranches(path: string) {
+    const current = branchGuard.begin(path, true);
+    try {
+      const list = await invoke<Branches>("list_branches", { path });
+      if (!current()) return;
+      setBranches(list);
+      setBranchesError(null);
+    } catch (error) {
+      if (current()) setBranchesError(String(error));
+    }
+  }
+
+  // Opens a confirmation and reads the branches again for it: the dialog shows, and sends back, that read only.
+  function openBranchDialog(action: BranchAction, branch: Branch | null, opener: HTMLElement | null) {
+    branchOpenerRef.current = opener;
+    void readBranchPrompt({
+      action,
+      refname: branch?.refname ?? null,
+      shownId: branch?.id ?? null,
+      snapshot: null,
+      readError: null,
+      error: null,
+      name: action === "rename" && branch ? branch.name : action === "track" && branch ? trackingName(branch) : "",
+      target: "",
+    });
+  }
+
+  async function readBranchPrompt(prompt: BranchPrompt) {
+    if (!repository) return;
+    const path = repository.path;
+    const current = branchGuard.begin(path);
+    setBranchPrompt(prompt);
+    // Only while this very read is the dialog's: a dialog closed, reopened or reloaded meanwhile is left alone.
+    const update = (change: Partial<BranchPrompt>) => {
+      if (current()) setBranchPrompt((shown) => shown === prompt ? { ...prompt, ...change } : shown);
+    };
+    try {
+      const snapshot = await readSnapshot(invoke as Invoke, path, prompt);
+      update({
+        snapshot,
+        target: prompt.target || (snapshot.branch && prompt.action === "upstream" ? defaultUpstream(snapshot.branches, snapshot.branch) : ""),
+      });
+    } catch (error) {
+      update({ readError: String(error) });
+    }
+  }
+
+  // Runs the confirmed action once, with the snapshot the dialog showed. Success or error, the repository and the
+  // branches are read again (an error may follow a change that partly happened); an error keeps the dialog open
+  // with a Reload, never a retry.
+  async function confirmBranchAction() {
+    const prompt = branchPrompt;
+    if (!repository || !prompt?.snapshot || changingStatusRef.current || committingRef.current || openingRef.current) return;
+    let mutation;
+    try {
+      mutation = branchMutation(prompt.action, prompt.snapshot, prompt);
+    } catch (error) {
+      setBranchPrompt({ ...prompt, error: String(error) });
+      return;
+    }
+    const path = repository.path;
+    const current = branchGuard.begin(path);
+    const latestList = branchGuard.begin(path, true);
+    changingStatusRef.current = true;
+    setChangingStatus(true);
+    statusRefreshRef.current++; // a status read begun before the action would show the old status
+    setActivity(mutation.running);
+    focusTargetRef.current = () => document.getElementById("branch-reload") ?? document.getElementById("branch-cancel");
+    const result = await runBranchMutation<RepositorySummary>(invoke as Invoke, path, mutation);
+    changingStatusRef.current = false;
+    setChangingStatus(false);
+    if (!current()) return;
+    const renamed = prompt.action === "rename" && prompt.snapshot.branch;
+    if (renamed && !result.error) setHistoryFilter((filter) => filter === `local:${renamed.name}` ? `local:${prompt.name}` : filter);
+    if (result.summary) showSummary(result.summary);
+    else setError(`Could not read the repository again: ${result.reloadError}. Open it again to see its state.`);
+    if (latestList()) {
+      if (result.branches) setBranches(result.branches);
+      setBranchesError(result.branchesError);
+    }
+    if (result.error) {
+      setActivity("");
+      setBranchPrompt({ ...prompt, snapshot: null, error: result.error });
+      return;
+    }
+    setActivity(mutation.done);
+    setBranchPrompt(null);
+    const opener = branchOpenerRef.current;
+    focusTargetRef.current = () => [opener, document.querySelector<HTMLElement>(".reference-item-selected"), document.querySelector<HTMLElement>(".reference-item")]
+      .find((element) => element?.isConnected && !element.matches(":disabled"));
+  }
+
   useEffect(() => {
     try {
       localStorage.setItem(RECENT_REPOSITORIES_KEY, JSON.stringify(recentRepositories));
@@ -622,6 +751,13 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const filteredRecentRepositories = recentRepositories.filter((path) =>
     path.toLocaleLowerCase().includes(recentFilter.toLocaleLowerCase()),
   );
+
+  // The listed branch behind a sidebar reference, by the same `kind:name` key (tags have none).
+  const branchByKey = useMemo(() => new Map<string, Branch>([
+    ...(branches?.local ?? []).map((branch) => [`local:${branch.name}`, branch] as const),
+    ...(branches?.remote ?? []).map((branch) => [`remote:${branch.name}`, branch] as const),
+  ]), [branches]);
+  const branchBusy = opening || changingStatus || committing;
 
   const branchReference = repository?.history_refs.references.find(
     (reference) => referenceKey(reference) === historyFilter,
@@ -1006,6 +1142,25 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
           {error && <p className="error-message repository-error" role="alert">{error}</p>}
           <div className="repository-layout">
             <aside className="reference-sidebar" aria-label="Repository references">
+              <section className="reference-group branch-head" aria-label="HEAD">
+                <h2>HEAD</h2>
+                {branches ? <p>{headText(branches.head)}</p> : !branchesError && <p className="muted">Reading the branches…</p>}
+                {branchesError && <>
+                  <p className="error-message" role="alert">Could not read the branches: {branchesError}</p>
+                  <button className="status-action" type="button" onClick={() => void loadBranches(repository.path)}>Reload branches</button>
+                </>}
+                {branches && (
+                  <button
+                    className="status-action"
+                    type="button"
+                    title={actionBlocker("create", null, branches.head) ?? undefined}
+                    disabled={branchBusy || actionBlocker("create", null, branches.head) !== null}
+                    onClick={(event) => openBranchDialog("create", null, event.currentTarget)}
+                  >
+                    New branch…
+                  </button>
+                )}
+              </section>
               {REFERENCE_GROUPS.map(({ kind, label }) => (
                 <section className="reference-group" aria-label={label} key={kind}>
                   <h2>{label}</h2>
@@ -1014,16 +1169,34 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                       .filter((reference) => reference.kind === kind)
                       .map((reference) => {
                         const key = referenceKey(reference);
+                        const branch = branchByKey.get(key);
+                        // A double click opens the switch (or create-from-remote) confirmation; a click only filters.
+                        const quickAction = branch && (branch.refname.startsWith("refs/remotes/") ? "track" : "checkout");
                         return (
                           <li key={key}>
                             <button
                               className={key === historyFilter ? "reference-item reference-item-selected" : "reference-item"}
                               aria-pressed={key === historyFilter}
                               onClick={() => setHistoryFilter(historyFilter === key ? "" : key)}
+                              onDoubleClick={(event) => {
+                                setHistoryFilter(key);
+                                if (branches && quickAction && !branchBusy && !actionBlocker(quickAction, branch, branches.head)) {
+                                  openBranchDialog(quickAction, branch, event.currentTarget);
+                                }
+                              }}
                             >
                               <span className="reference-dot" aria-hidden="true" />
-                              <span>{reference.name}</span>
+                              <span className="reference-name">{reference.name}</span>
+                              {branch && branchBadges(branch).map((badge) => <span className="branch-badge" key={badge}>{badge}</span>)}
                             </button>
+                            {key === historyFilter && branch && branches && (
+                              <BranchDetails
+                                branch={branch}
+                                head={branches.head}
+                                busy={branchBusy}
+                                onAction={(action, event) => openBranchDialog(action, branch, event.currentTarget)}
+                              />
+                            )}
                           </li>
                         );
                       })}
@@ -1442,6 +1615,20 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
             </button>
           </footer>
         </dialog>
+      )}
+      {branchPrompt && (
+        <BranchDialog
+          prompt={branchPrompt}
+          busy={changingStatus || committing}
+          progress={activity}
+          onChange={(change) => setBranchPrompt({ ...branchPrompt, ...change })}
+          onCancel={() => closeDialog(setBranchPrompt, branchOpenerRef)}
+          onConfirm={() => void confirmBranchAction()}
+          onReload={() => {
+            focusTargetRef.current = () => document.getElementById("branch-cancel");
+            void readBranchPrompt({ ...branchPrompt, snapshot: null, readError: null, error: null });
+          }}
+        />
       )}
       {identityPrompt && (
         // A modal <dialog>: the page behind is inert and Tab never reaches it. Escape is handled with the other keys.

@@ -1227,3 +1227,54 @@
   padding-left: 18px;
   font-size: 12px;
 }
+
+/* GM-89: branch state in the sidebar and its confirmations. */
+.reference-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.branch-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--ink-muted);
+  background: var(--surface-window);
+  font: 10px "Geist Mono", monospace;
+}
+
+.branch-head p,
+.branch-details p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.branch-head .status-action {
+  margin-right: 6px;
+}
+
+.branch-details {
+  margin: 4px 0 8px 15px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.branch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.branch-dialog {
+  width: min(500px, calc(100% - 48px));
+}
+
+.branch-dialog code {
+  overflow-wrap: anywhere;
+}
+
+.branch-error p {
+  margin: 0 0 8px;
+}
