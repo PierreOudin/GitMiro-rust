@@ -2340,14 +2340,21 @@ fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("Could not locate the settings folder: {error}"))
 }
 
+// File I/O (`sync_all`, rename) and the save lock run off the async runtime, as every other blocking command.
 #[tauri::command]
 async fn load_settings(app: tauri::AppHandle) -> Result<settings::LoadedSettings, String> {
-    Ok(settings::load(&settings_dir(&app)?))
+    let dir = settings_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || settings::load(&dir))
+        .await
+        .map_err(|error| format!("Could not load settings: {error}"))
 }
 
 #[tauri::command]
 async fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<(), String> {
-    settings::save(&settings_dir(&app)?, &settings)
+    let dir = settings_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || settings::save(&dir, &settings))
+        .await
+        .map_err(|error| format!("Could not save settings: {error}"))?
 }
 
 pub fn run() {

@@ -49,12 +49,13 @@ Keys are written in alphabetical order (`serde_json` map); readers must not depe
 | Folder cannot be created or written | (as above) | error naming the path and the I/O error kind |
 
 - Loading never writes.
-- Saving writes `settings.json.tmp`, flushes it (`sync_all`) and renames it over `settings.json`: an interrupted save
-  leaves the previous file intact; a leftover `.tmp` is ignored by load and replaced by the next save; a failed write
-  removes the `.tmp` and keeps the old file.
+- Saving writes `settings.json.<process id>.tmp`, flushes it (`sync_all`) and renames it over `settings.json`: an
+  interrupted save leaves the previous file intact; a leftover `.tmp` is ignored by load (the next save of the same
+  process replaces it; one left by a crashed process stays); a failed write removes the `.tmp` and keeps the old file.
+  The temporary file is per process (GM-78 code review), so two processes never write into the same one.
 - Notices and errors name the path and a line/column or I/O error kind, never the file content.
-- Saves are serialized inside the process. Two GitMiro processes saving at the same instant can lose one save (marked
-  `ponytail:` in the code).
+- Saves are serialized inside the process. Two GitMiro processes saving at the same instant can lose one save, but
+  never leave a truncated `settings.json` (marked `ponytail:` in the code).
 
 IPC (`tauri::generate_handler!`): `load_settings() -> { settings, notice }` and `save_settings(settings)`, where
 `settings` is the whole typed object; the page cannot choose a path. No frontend calls them yet (GM-79 will).

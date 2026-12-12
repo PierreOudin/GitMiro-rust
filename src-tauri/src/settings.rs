@@ -19,10 +19,16 @@ use std::{
 
 const CURRENT_VERSION: u64 = 1;
 const FILE_NAME: &str = "settings.json";
-const TEMP_FILE_NAME: &str = "settings.json.tmp";
+
+/// One temporary file per process, so a second GitMiro process cannot truncate it while this one renames it.
+// ponytail: a crash leaves `settings.json.<pid>.tmp` behind (ignored by load); a sweep of stale ones if they pile up.
+fn temp_file_name() -> String {
+    format!("{FILE_NAME}.{}.tmp", std::process::id())
+}
 
 /// Serializes saves within this process (they share the temporary file).
-// ponytail: no lock across processes; two GitMiro windows saving at the same instant can lose one save.
+// ponytail: no lock across processes; two GitMiro windows saving at the same instant can lose one save, never
+// corrupt the file.
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Color theme. `System` follows the OS, which is what the UI does today; GM-79 wires the choice.
@@ -144,7 +150,7 @@ pub(crate) fn save(dir: &Path, settings: &Settings) -> Result<(), String> {
         )
     };
     fs::create_dir_all(dir).map_err(failed)?;
-    let temp = dir.join(TEMP_FILE_NAME);
+    let temp = dir.join(temp_file_name());
     let written = (|| {
         let mut file = fs::File::create(&temp)?;
         file.write_all(&bytes)?;
@@ -180,7 +186,7 @@ fn keep_aside(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE_NAME, Settings, TEMP_FILE_NAME, Theme, load, save};
+    use super::{FILE_NAME, Settings, Theme, load, save, temp_file_name};
     use crate::test_dirs::TempDir;
     use std::fs;
 
@@ -285,7 +291,7 @@ mod tests {
         let dir = &root.0;
         save(dir, &dark()).unwrap();
         // A crash between writing the temporary file and renaming it leaves this behind.
-        fs::write(dir.join(TEMP_FILE_NAME), "{\"version\":1,\"th").unwrap();
+        fs::write(dir.join(temp_file_name()), "{\"version\":1,\"th").unwrap();
         assert_eq!(load(dir).settings, dark());
         assert!(load(dir).notice.is_none());
 
@@ -304,7 +310,7 @@ mod tests {
         save(dir, &dark()).unwrap();
         let before = fs::read(dir.join(FILE_NAME)).unwrap();
         // The temporary file cannot be created: same outcome as a full disk or a denied write.
-        fs::create_dir(dir.join(TEMP_FILE_NAME)).unwrap();
+        fs::create_dir(dir.join(temp_file_name())).unwrap();
 
         let error = save(dir, &Settings::default()).unwrap_err();
         assert!(error.starts_with("Could not save settings"), "{error}");
