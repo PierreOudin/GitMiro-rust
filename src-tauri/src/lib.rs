@@ -16,6 +16,7 @@ use std::{
 };
 use tauri::Manager;
 
+mod conflict_blocks;
 mod reveal;
 mod settings;
 
@@ -765,11 +766,24 @@ fn is_gitlink(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
 
 /// The index entries of `path_bytes` by stage (only stage 0 when it is not in conflict).
 fn conflict_stages(path: &Path, path_bytes: &[u8]) -> Result<BTreeMap<u8, ConflictStage>, String> {
-    let index = git_on_path(
+    index_stages(path, path_bytes, None)
+}
+
+/// `conflict_stages` of the index file `index` (`GIT_INDEX_FILE`), or of the repository's index.
+fn index_stages(
+    path: &Path,
+    path_bytes: &[u8],
+    index: Option<&Path>,
+) -> Result<BTreeMap<u8, ConflictStage>, String> {
+    let mut command = git_in(
         path,
         &["--literal-pathspecs", "ls-files", "--stage", "-z", "--"],
-        path_bytes,
-    )?;
+    );
+    command.arg(git_path_os_string(path_bytes)?);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let index = execute_ok(command, Collect::default())?;
     let mut stages = BTreeMap::new();
     for record in index.stdout.split(|byte| *byte == 0) {
         let Some(separator) = record.iter().position(|byte| *byte == b'\t') else {
@@ -2252,6 +2266,45 @@ async fn resolve_conflict_file(
     .await
 }
 
+/// Reads a conflicting file as common lines and conflict blocks, with the snapshot token `apply_conflict_blocks` checks
+/// (GM-80). Writes nothing.
+#[tauri::command]
+async fn get_conflict_blocks(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+) -> Result<conflict_blocks::ConflictBlocks, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not read the conflict",
+        move |root| conflict_blocks::conflict_blocks(root, &path_bytes),
+    )
+    .await
+}
+
+/// Writes a block or hand-edited resolution, and with `stage` stages it, unless the conflict no longer reads as it did
+/// for `token`; Rust rebuilds the content from the index stages (GM-80).
+#[tauri::command]
+async fn apply_conflict_blocks(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+    token: String,
+    resolution: conflict_blocks::Resolution,
+    stage: bool,
+) -> Result<RepositoryStatus, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not write the resolution",
+        move |root| conflict_blocks::apply(root, &path_bytes, &token, &resolution, stage),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn stage_status_entry(
     state: tauri::State<'_, AppState>,
@@ -2371,6 +2424,8 @@ pub fn run() {
             commit_repository,
             get_file_diff,
             resolve_conflict_file,
+            get_conflict_blocks,
+            apply_conflict_blocks,
             stage_status_entry,
             unstage_status_entry,
             apply_diff_selection,
@@ -3355,7 +3410,7 @@ mod regression_tests {
             repo
         }
 
-        fn run(&self, args: &[&str]) -> Output {
+        pub(super) fn run(&self, args: &[&str]) -> Output {
             git_command()
                 .arg("-C")
                 .arg(&self.path)
@@ -3368,7 +3423,7 @@ mod regression_tests {
             git_in(&self.path, args)
         }
 
-        fn text(&self, args: &[&str]) -> String {
+        pub(super) fn text(&self, args: &[&str]) -> String {
             String::from_utf8(self.git(args).stdout)
                 .unwrap()
                 .trim()

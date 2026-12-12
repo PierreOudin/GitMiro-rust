@@ -1,0 +1,949 @@
+//! GM-80: resolving a conflicting file block by block, with a preview and an optional edit by hand. Design and
+//! guarantees: `docs/gm80-conflict-resolution.md`.
+//!
+//! The blocks come from the index stages (1 base, 2 current, 3 incoming), never from the markers in the working tree:
+//! Git diffs the base against each side (histogram), and `merge` groups the changes that overlap or touch into
+//! conflict blocks, as Git's and JGit's three-way merges do. Lines keep their exact bytes; the result is rebuilt here
+//! from the page's choices, never from text the page sends back (except an edit by hand, which is encoded with the
+//! file's line ending and refused for files whose bytes a text area cannot carry).
+//!
+//! Writing is guarded by a snapshot token (stages, working tree bytes, attributes) computed again before anything is
+//! written, then by Git's own `index.lock`, held while the stages are checked, the file is written and the index is
+//! replaced.
+
+use crate::{
+    Collect, ConflictStage, MAX_GIT_STDOUT_BYTES, RepositoryStatus, check_git_path, execute_ok,
+    git_in, git_path, git_path_os_string, has_conflict_stages, index_stages, repository_status,
+    stdout_text,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    io::{self, Read, Seek, Write},
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+/// A side larger than this is refused, as `conflict_versions` calls it too large to preview.
+const MAX_SIDE_BYTES: usize = MAX_GIT_STDOUT_BYTES;
+/// The working tree file usually holds both sides and the markers.
+const MAX_WORKTREE_BYTES: usize = 4 * MAX_SIDE_BYTES;
+const STALE: &str = "The conflict changed since it was shown (file content, index or attributes). Nothing was \
+                     written; reload the conflict";
+/// Attributes that change how Git reads or writes this file; all of them are part of the snapshot.
+const ATTRIBUTES: [&str; 6] = [
+    "filter",
+    "merge",
+    "text",
+    "eol",
+    "ident",
+    "working-tree-encoding",
+];
+
+/// A run of lines both sides agree on (unchanged, or changed by one side only, or changed the same way), or a
+/// conflict block. Lines are shown as text and keep their line ending; a file that is not UTF-8 is shown with
+/// replacement characters, but only its exact bytes are ever written.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Chunk {
+    Common {
+        lines: Vec<String>,
+    },
+    Conflict {
+        current: Vec<String>,
+        incoming: Vec<String>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum ConflictBlocks {
+    Ready {
+        /// What the page saw; `apply` refuses to write when the same reading gives another token.
+        token: String,
+        chunks: Vec<Chunk>,
+        /// Added after a line that had none (the end of a side) when another line follows it.
+        newline: &'static str,
+        /// Why the result cannot be edited by hand; block choices still work.
+        edit_blocker: Option<&'static str>,
+    },
+    /// The file is in conflict but cannot be resolved by blocks; the whole-side choice still can.
+    Unsupported { reason: String },
+}
+
+/// What the page asks to write.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Resolution {
+    /// One entry per conflict block; `None` is a block the user has not decided yet, and is refused.
+    Blocks { choices: Vec<Option<BlockChoice>> },
+    /// The result edited by hand.
+    Text { text: String },
+}
+
+/// The lines kept from each side of a block, by index in that side, in file order. Both empty is "keep neither":
+/// a decision, unlike an undecided block (`None`).
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct BlockChoice {
+    pub(crate) current: Vec<u32>,
+    pub(crate) incoming: Vec<u32>,
+    pub(crate) incoming_first: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Part<'a> {
+    Common(Vec<&'a [u8]>),
+    Conflict(Vec<&'a [u8]>, Vec<&'a [u8]>),
+}
+
+/// A change from the base to one side, in lines.
+#[derive(Clone, Debug, PartialEq)]
+struct Edit {
+    base: Range<usize>,
+    side: Range<usize>,
+}
+
+/// Everything a resolution is computed from, read again on every call.
+struct Conflict {
+    token: String,
+    file: PathBuf,
+    stages: BTreeMap<u8, ConflictStage>,
+    /// The mode the resolved entry gets.
+    mode: Vec<u8>,
+    /// Base (empty when both sides added the file), current and incoming blobs.
+    blobs: [Vec<u8>; 3],
+    worktree: Vec<u8>,
+}
+
+/// `Ok(Err(reason))`: the file is in conflict, but not one this module resolves.
+type Checked<T> = Result<Result<T, String>, String>;
+
+fn unsupported<T>(reason: &str) -> Checked<T> {
+    Ok(Err(reason.to_owned()))
+}
+
+pub(crate) fn conflict_blocks(root: &Path, path_bytes: &[u8]) -> Result<ConflictBlocks, String> {
+    let conflict = match read_conflict(root, path_bytes)? {
+        Ok(conflict) => conflict,
+        Err(reason) => return Ok(ConflictBlocks::Unsupported { reason }),
+    };
+    let parts = parts(root, &conflict)?;
+    let (newline, edit_blocker) = line_endings(&conflict.blobs);
+    let text = |lines: &[&[u8]]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect()
+    };
+    let chunks = parts
+        .iter()
+        .map(|part| match part {
+            Part::Common(lines) => Chunk::Common { lines: text(lines) },
+            Part::Conflict(current, incoming) => Chunk::Conflict {
+                current: text(current),
+                incoming: text(incoming),
+            },
+        })
+        .collect();
+    Ok(ConflictBlocks::Ready {
+        token: conflict.token,
+        chunks,
+        newline,
+        edit_blocker,
+    })
+}
+
+/// Writes the resolution to the working tree file and, with `stage`, makes it the file's only index entry. Refused,
+/// with nothing written, unless the conflict reads exactly as it did for `token`.
+pub(crate) fn apply(
+    root: &Path,
+    path_bytes: &[u8],
+    token: &str,
+    resolution: &Resolution,
+    stage: bool,
+) -> Result<RepositoryStatus, String> {
+    let conflict = read_conflict(root, path_bytes)??;
+    if conflict.token != token {
+        return Err(STALE.to_owned());
+    }
+    let parts = parts(root, &conflict)?;
+    let (newline, edit_blocker) = line_endings(&conflict.blobs);
+    let content = match resolution {
+        Resolution::Blocks { choices } => resolve(&parts, choices, newline)?,
+        Resolution::Text { text } => encode(text, newline, edit_blocker)?,
+    };
+    if let Some(line) = conflict_marker_line(&content) {
+        return Err(format!(
+            "Line {line} of the result is a conflict marker (<<<<<<<, ||||||| or >>>>>>>); nothing was written"
+        ));
+    }
+    if stage && split_index(root)? {
+        return Err("This repository uses a split index (core.splitIndex), which GitMiro does not stage into; \
+                    write the file only, then stage it"
+            .to_owned());
+    }
+    let lock = IndexLock::acquire(root)?;
+    // No other Git can write the index while the lock is held: these are the stages the page showed.
+    if index_stages(root, path_bytes, None)? != conflict.stages {
+        return Err(STALE.to_owned());
+    }
+    // The resolution as a blob (repository form), then as Git would check it out (end-of-line conversion,
+    // working-tree-encoding, ident), converted by Git itself.
+    let blob = object_id(root, &content, true)?;
+    let on_disk = checkout_form(root, path_bytes, &blob)?;
+    replace_file(&conflict.file, &conflict.worktree, &on_disk, &blob)?;
+    if stage {
+        lock.commit(root, path_bytes, &conflict.mode, &blob)
+            .map_err(|error| {
+                format!("The resolution was written to the file but not staged: {error}")
+            })?;
+    } else {
+        drop(lock);
+    }
+    repository_status(root)
+}
+
+fn read_conflict(root: &Path, path_bytes: &[u8]) -> Checked<Conflict> {
+    check_git_path(path_bytes)?;
+    let stages = index_stages(root, path_bytes, None)?;
+    if !has_conflict_stages(&stages) {
+        return Err("The selected file is no longer in conflict".to_owned());
+    }
+    let (Some(current), Some(incoming)) = (stages.get(&2), stages.get(&3)) else {
+        return unsupported(
+            "One side deleted the file: resolve it with Keep current or Keep incoming",
+        );
+    };
+    let base = stages.get(&1);
+    let modes = || {
+        [base, Some(current), Some(incoming)]
+            .into_iter()
+            .flatten()
+            .map(|stage| stage.mode.as_slice())
+    };
+    if modes().any(|mode| mode == b"160000") {
+        return unsupported(
+            "Submodule conflicts can only be resolved with Keep current or Keep incoming",
+        );
+    }
+    if modes().any(|mode| mode == b"120000") {
+        return unsupported(
+            "Symbolic link conflicts can only be resolved with Keep current or Keep incoming",
+        );
+    }
+    if modes().any(|mode| mode != b"100644" && mode != b"100755") {
+        return unsupported(
+            "This kind of index entry can only be resolved with Keep current or Keep incoming",
+        );
+    }
+    // As a merge does: the side that changed the mode wins; both changing it is a conflict of its own.
+    let mode = if current.mode == incoming.mode
+        || base.is_some_and(|base| base.mode == current.mode)
+    {
+        incoming.mode.clone()
+    } else if base.is_some_and(|base| base.mode == incoming.mode) {
+        current.mode.clone()
+    } else {
+        return unsupported(
+            "The sides disagree on the executable bit: resolve it with Keep current or Keep incoming",
+        );
+    };
+    let attributes = attributes(root, path_bytes)?;
+    let value = |name: &str| {
+        attributes
+            .iter()
+            .find(|(attribute, _)| attribute == name)
+            .map(|(_, value)| value.as_str())
+    };
+    if !matches!(value("filter"), Some("unspecified" | "unset")) {
+        return unsupported(
+            "Files with a filter attribute (such as Git LFS) can only be resolved with Keep current or Keep incoming",
+        );
+    }
+    if value("merge") == Some("unset") {
+        return unsupported(
+            "This file is marked binary (-merge) in .gitattributes: resolve it with Keep current or Keep incoming",
+        );
+    }
+    let mut blobs: [Vec<u8>; 3] = Default::default();
+    for (blob, stage) in blobs.iter_mut().zip([base, Some(current), Some(incoming)]) {
+        let Some(stage) = stage else { continue };
+        let Some(bytes) = read_blob(root, &stage.object_id)? else {
+            return unsupported(
+                "A version exceeds the 512 KiB limit: resolve it with Keep current or Keep incoming",
+            );
+        };
+        if bytes.contains(&0) {
+            return unsupported(
+                "Binary files can only be resolved with Keep current or Keep incoming",
+            );
+        }
+        *blob = bytes;
+    }
+    let file = match worktree_file(root, path_bytes)? {
+        Ok(file) => file,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let worktree =
+        fs::read(&file).map_err(|error| format!("Could not read the file: {}", error.kind()))?;
+    if worktree.len() > MAX_WORKTREE_BYTES {
+        return unsupported(
+            "The file exceeds the 2 MiB limit: resolve it with Keep current or Keep incoming",
+        );
+    }
+    let token = snapshot_token(
+        root,
+        path_bytes,
+        &stages,
+        &object_id(root, &worktree, false)?,
+        &worktree,
+        &attributes,
+    );
+    Ok(Ok(Conflict {
+        token,
+        file,
+        stages,
+        mode,
+        blobs,
+        worktree,
+    }))
+}
+
+/// Everything the resolution depends on, as plain text: the repository, the path, every stage's mode and object id,
+/// the working tree file's size and object id, and the attributes Git reads or writes it with.
+fn snapshot_token(
+    root: &Path,
+    path_bytes: &[u8],
+    stages: &BTreeMap<u8, ConflictStage>,
+    worktree_id: &str,
+    worktree: &[u8],
+    attributes: &[(String, String)],
+) -> String {
+    use std::fmt::Write as _;
+    let mut token = format!("gm80-v1\nroot {}\npath ", root.display());
+    for byte in path_bytes {
+        write!(token, "{byte:02x}").unwrap();
+    }
+    for stage in 0..=3 {
+        match stages.get(&stage) {
+            Some(entry) => write!(
+                token,
+                "\nstage{stage} {} {}",
+                String::from_utf8_lossy(&entry.mode),
+                String::from_utf8_lossy(&entry.object_id)
+            ),
+            None => write!(token, "\nstage{stage} -"),
+        }
+        .unwrap();
+    }
+    write!(token, "\nworktree {} {worktree_id}", worktree.len()).unwrap();
+    for (name, value) in attributes {
+        write!(token, "\nattr {name} {value}").unwrap();
+    }
+    token
+}
+
+/// The file in the working tree, reached through real folders only (as GM-78 walks it), and a regular file.
+fn worktree_file(root: &Path, path_bytes: &[u8]) -> Checked<PathBuf> {
+    let (_, item) = crate::reveal::resolve(root, path_bytes, |path| fs::symlink_metadata(path))?;
+    let Ok(file) = item else {
+        return unsupported(
+            "The file is missing from the working tree, or a link is on its way: resolve it with Keep current or \
+             Keep incoming",
+        );
+    };
+    match fs::symlink_metadata(&file) {
+        Ok(metadata) if metadata.is_file() => Ok(Ok(file)),
+        Ok(_) => unsupported(
+            "The working tree holds a link or a folder at this path: resolve it with Keep current or Keep incoming",
+        ),
+        Err(error) => Err(format!("Could not read the file: {}", error.kind())),
+    }
+}
+
+fn attributes(root: &Path, path_bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let input = [path_bytes, b"\0"].concat();
+    let mut args = vec!["check-attr", "--stdin", "-z"];
+    args.extend(ATTRIBUTES);
+    let output = execute_ok(
+        git_in(root, &args),
+        Collect {
+            input: Some(&input),
+            ..Collect::default()
+        },
+    )?;
+    // path NUL attribute NUL value NUL, once per attribute.
+    let fields: Vec<_> = output.stdout.split(|byte| *byte == 0).collect();
+    let attributes: Vec<_> = fields
+        .chunks_exact(3)
+        .map(|field| {
+            (
+                String::from_utf8_lossy(field[1]).into_owned(),
+                String::from_utf8_lossy(field[2]).into_owned(),
+            )
+        })
+        .collect();
+    if attributes.len() != ATTRIBUTES.len() {
+        return Err("Git returned invalid attributes".to_owned());
+    }
+    Ok(attributes)
+}
+
+/// A blob's bytes, `None` when larger than `MAX_SIDE_BYTES`.
+fn read_blob(root: &Path, object_id: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let object_id = std::str::from_utf8(object_id)
+        .map_err(|_| "Git returned an invalid object ID".to_owned())?;
+    let (output, truncated) = crate::execute(
+        git_in(root, &["cat-file", "blob", object_id]),
+        Collect {
+            allow_truncated_stdout: true,
+            kill_on_truncated_stdout: true,
+            stdout_limit: MAX_SIDE_BYTES,
+            ..Collect::default()
+        },
+    )?;
+    if truncated {
+        return Ok(None);
+    }
+    if !output.status.success() {
+        return Err(crate::stderr_text(&output));
+    }
+    Ok(Some(output.stdout))
+}
+
+/// The object id of `bytes` as a blob, taken as they are (no filter); `write` also stores the blob.
+fn object_id(root: &Path, bytes: &[u8], write: bool) -> Result<String, String> {
+    let args: &[&str] = if write {
+        &["hash-object", "-w", "--no-filters", "--stdin"]
+    } else {
+        &["hash-object", "--no-filters", "--stdin"]
+    };
+    let id = stdout_text(&execute_ok(
+        git_in(root, args),
+        Collect {
+            input: Some(bytes),
+            ..Collect::default()
+        },
+    )?);
+    if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Git returned an invalid object ID".to_owned());
+    }
+    Ok(id)
+}
+
+fn split_index(root: &Path) -> Result<bool, String> {
+    let output = execute_ok(
+        git_in(root, &["rev-parse", "--shared-index-path"]),
+        Collect::default(),
+    )?;
+    Ok(!stdout_text(&output).is_empty())
+}
+
+/// `blob` as `git checkout` would write it at this path.
+fn checkout_form(root: &Path, path_bytes: &[u8], blob: &str) -> Result<Vec<u8>, String> {
+    let mut path = OsString::from("--path=");
+    path.push(git_path_os_string(path_bytes)?);
+    let mut command = git_in(root, &["cat-file", "--filters"]);
+    command.arg(path).arg(blob);
+    Ok(execute_ok(
+        command,
+        Collect {
+            stdout_limit: MAX_WORKTREE_BYTES,
+            ..Collect::default()
+        },
+    )?
+    .stdout)
+}
+
+/// The lines of `bytes`, each with its line ending; the last one may have none.
+fn lines(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.split_inclusive(|byte| *byte == b'\n').collect()
+}
+
+fn parts<'a>(root: &Path, conflict: &'a Conflict) -> Result<Vec<Part<'a>>, String> {
+    let [base, current, incoming] = conflict.blobs.each_ref().map(|blob| lines(blob));
+    let base_stage = conflict.stages.get(&1);
+    let current_edits = edits(root, base_stage, &conflict.stages[&2], &base, &current)?;
+    let incoming_edits = edits(root, base_stage, &conflict.stages[&3], &base, &incoming)?;
+    Ok(merge(&current, &incoming, &current_edits, &incoming_edits))
+}
+
+/// The changes from the base to one side, from `git diff` of the two blobs (histogram, as Kotlin's JGit merge, and
+/// no indent heuristic, which JGit does not have). Without a base (both sides added the file) the side is one
+/// insertion.
+fn edits(
+    root: &Path,
+    base: Option<&ConflictStage>,
+    side: &ConflictStage,
+    base_lines: &[&[u8]],
+    side_lines: &[&[u8]],
+) -> Result<Vec<Edit>, String> {
+    let Some(base) = base else {
+        return Ok(if side_lines.is_empty() {
+            Vec::new()
+        } else {
+            vec![Edit {
+                base: 0..0,
+                side: 0..side_lines.len(),
+            }]
+        });
+    };
+    if base.object_id == side.object_id {
+        return Ok(Vec::new());
+    }
+    let id = |stage: &ConflictStage| String::from_utf8_lossy(&stage.object_id).into_owned();
+    let (base_id, side_id) = (id(base), id(side));
+    let mut command = git_in(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "--no-color",
+            "--histogram",
+            "--no-indent-heuristic",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            &base_id,
+            &side_id,
+            "--",
+        ],
+    );
+    command.env_remove("GIT_DIFF_OPTS");
+    let output = execute_ok(
+        command,
+        Collect {
+            // Every line of both blobs, with a one-byte prefix each.
+            stdout_limit: 4 * MAX_SIDE_BYTES + 64 * 1024,
+            ..Collect::default()
+        },
+    )?;
+    let invalid = || "Git returned a diff that does not match the conflict".to_owned();
+    // Only hunk headers start with "@@": diff lines start with '+', '-', ' ' or '\', file headers with their names.
+    let mut edits = Vec::new();
+    for line in output.stdout.split(|byte| *byte == b'\n') {
+        let Some(header) = line.strip_prefix(b"@@ -") else {
+            continue;
+        };
+        let end = header
+            .windows(3)
+            .position(|window| window == b" @@")
+            .ok_or_else(invalid)?;
+        let ranges = std::str::from_utf8(&header[..end]).map_err(|_| invalid())?;
+        let (old, new) = ranges.split_once(" +").ok_or_else(invalid)?;
+        edits.push(Edit {
+            base: hunk_range(old).ok_or_else(invalid)?,
+            side: hunk_range(new).ok_or_else(invalid)?,
+        });
+    }
+    check_edits(&edits, base_lines, side_lines)
+        .then_some(edits)
+        .ok_or_else(invalid)
+}
+
+/// `start,count` of a hunk header as a 0-based range; a count of 0 names the position after line `start`.
+fn hunk_range(text: &str) -> Option<Range<usize>> {
+    let (start, count) = match text.split_once(',') {
+        Some((start, count)) => (start.parse::<usize>().ok()?, count.parse::<usize>().ok()?),
+        None => (text.parse().ok()?, 1),
+    };
+    Some(if count == 0 {
+        start..start
+    } else {
+        start.checked_sub(1)?..start - 1 + count
+    })
+}
+
+/// Whether `edits` turn `base` into `side`: in order, in bounds, and every line outside them the same on both.
+fn check_edits(edits: &[Edit], base: &[&[u8]], side: &[&[u8]]) -> bool {
+    let tail = Edit {
+        base: base.len()..base.len(),
+        side: side.len()..side.len(),
+    };
+    let (mut base_at, mut side_at) = (0, 0);
+    for edit in edits.iter().chain([&tail]) {
+        if edit.base.start < base_at
+            || edit.side.start < side_at
+            || edit.base.end > base.len()
+            || edit.side.end > side.len()
+            || edit.base.start - base_at != edit.side.start - side_at
+            || base[base_at..edit.base.start] != side[side_at..edit.side.start]
+        {
+            return false;
+        }
+        (base_at, side_at) = (edit.base.end, edit.side.end);
+    }
+    true
+}
+
+/// Three-way merge of two sides from their edits of the same base. Edits of both sides that overlap or touch (one
+/// ending on the line where the other starts, or two insertions at the same place) form one region, as in Git's
+/// `xdl_merge` and JGit's `MergeAlgorithm`. A region changed by one side, or by both the same way, is common; otherwise
+/// it is a conflict, without the lines both sides start or end it with.
+fn merge<'a>(
+    current: &[&'a [u8]],
+    incoming: &[&'a [u8]],
+    current_edits: &[Edit],
+    incoming_edits: &[Edit],
+) -> Vec<Part<'a>> {
+    let mut parts = Vec::new();
+    // Positions in the base, current and incoming lines.
+    let (mut base_at, mut current_at, mut incoming_at) = (0, 0, 0);
+    let mut current_edits = current_edits.iter().peekable();
+    let mut incoming_edits = incoming_edits.iter().peekable();
+    loop {
+        let start = match (current_edits.peek(), incoming_edits.peek()) {
+            (None, None) => break,
+            (Some(edit), None) | (None, Some(edit)) => edit.base.start,
+            (Some(left), Some(right)) => left.base.start.min(right.base.start),
+        };
+        // Lines no side changed.
+        let unchanged = start - base_at;
+        push_common(&mut parts, &current[current_at..current_at + unchanged]);
+        current_at += unchanged;
+        incoming_at += unchanged;
+        // Where each side was last aligned with the base: (base line, side line).
+        let (mut current_aligned, mut incoming_aligned) =
+            ((start, current_at), (start, incoming_at));
+        let (mut current_changed, mut incoming_changed) = (false, false);
+        let mut end = start;
+        loop {
+            if let Some(edit) = current_edits.next_if(|edit| edit.base.start <= end) {
+                end = end.max(edit.base.end);
+                current_aligned = (edit.base.end, edit.side.end);
+                current_changed = true;
+            } else if let Some(edit) = incoming_edits.next_if(|edit| edit.base.start <= end) {
+                end = end.max(edit.base.end);
+                incoming_aligned = (edit.base.end, edit.side.end);
+                incoming_changed = true;
+            } else {
+                break;
+            }
+        }
+        let current_end = current_aligned.1 + (end - current_aligned.0);
+        let incoming_end = incoming_aligned.1 + (end - incoming_aligned.0);
+        let current_lines = &current[current_at..current_end];
+        let incoming_lines = &incoming[incoming_at..incoming_end];
+        match (current_changed, incoming_changed) {
+            (true, true) if current_lines != incoming_lines => {
+                push_conflict(&mut parts, current_lines, incoming_lines)
+            }
+            (true, _) => push_common(&mut parts, current_lines),
+            _ => push_common(&mut parts, incoming_lines),
+        }
+        (base_at, current_at, incoming_at) = (end, current_end, incoming_end);
+    }
+    push_common(&mut parts, &current[current_at..]);
+    parts
+}
+
+fn push_common<'a>(parts: &mut Vec<Part<'a>>, lines: &[&'a [u8]]) {
+    if lines.is_empty() {
+        return;
+    }
+    match parts.last_mut() {
+        Some(Part::Common(common)) => common.extend_from_slice(lines),
+        _ => parts.push(Part::Common(lines.to_vec())),
+    }
+}
+
+fn push_conflict<'a>(parts: &mut Vec<Part<'a>>, current: &[&'a [u8]], incoming: &[&'a [u8]]) {
+    let prefix = current
+        .iter()
+        .zip(incoming)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let suffix = current[prefix..]
+        .iter()
+        .rev()
+        .zip(incoming[prefix..].iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count();
+    push_common(parts, &current[..prefix]);
+    parts.push(Part::Conflict(
+        current[prefix..current.len() - suffix].to_vec(),
+        incoming[prefix..incoming.len() - suffix].to_vec(),
+    ));
+    push_common(parts, &current[current.len() - suffix..]);
+}
+
+/// The line ending added between a line that had none and the next one, and why the result cannot be edited by hand:
+/// a text area only holds Unicode text with `\n` line breaks, so a file that is not UTF-8, mixes line endings or has
+/// a lone `\r` could not be written back as it was.
+fn line_endings(blobs: &[Vec<u8>; 3]) -> (&'static str, Option<&'static str>) {
+    let (mut crlf, mut lf, mut lone_cr) = (false, false, false);
+    for line in blobs.iter().flat_map(|blob| lines(blob)) {
+        let body = match line.strip_suffix(b"\n") {
+            Some(body) => match body.strip_suffix(b"\r") {
+                Some(body) => {
+                    crlf = true;
+                    body
+                }
+                None => {
+                    lf = true;
+                    body
+                }
+            },
+            None => line,
+        };
+        lone_cr |= body.contains(&b'\r');
+    }
+    let newline = if crlf && !lf { "\r\n" } else { "\n" };
+    let blocker = if blobs.iter().any(|blob| std::str::from_utf8(blob).is_err()) {
+        Some(
+            "This file is not valid UTF-8: it is shown with replacement characters and can only be resolved with block choices, which keep its exact bytes",
+        )
+    } else if crlf && lf || lone_cr {
+        Some(
+            "This file mixes line endings: it can only be resolved with block choices, which keep each line's exact bytes",
+        )
+    } else {
+        None
+    };
+    (newline, blocker)
+}
+
+/// The resolved file from block choices: common lines, then each block's kept lines.
+fn resolve(
+    parts: &[Part],
+    choices: &[Option<BlockChoice>],
+    newline: &str,
+) -> Result<Vec<u8>, String> {
+    let blocks = parts
+        .iter()
+        .filter(|part| matches!(part, Part::Conflict(..)))
+        .count();
+    if choices.len() != blocks {
+        return Err(STALE.to_owned());
+    }
+    let undecided = choices.iter().filter(|choice| choice.is_none()).count();
+    if undecided > 0 {
+        return Err(format!(
+            "{undecided} of {blocks} conflict blocks are still undecided; nothing was written"
+        ));
+    }
+    let mut kept = Vec::new();
+    let mut choices = choices.iter().flatten();
+    for part in parts {
+        match part {
+            Part::Common(lines) => kept.extend_from_slice(lines),
+            Part::Conflict(current, incoming) => {
+                let choice = choices.next().expect("one choice per block");
+                let current = pick(current, &choice.current)?;
+                let incoming = pick(incoming, &choice.incoming)?;
+                let (first, second) = if choice.incoming_first {
+                    (incoming, current)
+                } else {
+                    (current, incoming)
+                };
+                kept.extend(first);
+                kept.extend(second);
+            }
+        }
+    }
+    Ok(join(&kept, newline))
+}
+
+/// The lines at `indices`, which must be in bounds and strictly increasing (each line once, in file order).
+fn pick<'a>(lines: &[&'a [u8]], indices: &[u32]) -> Result<Vec<&'a [u8]>, String> {
+    if indices.windows(2).any(|pair| pair[0] >= pair[1])
+        || indices
+            .last()
+            .is_some_and(|last| *last as usize >= lines.len())
+    {
+        return Err("Invalid block choice".to_owned());
+    }
+    Ok(indices.iter().map(|index| lines[*index as usize]).collect())
+}
+
+/// Only the last line of a side can lack its line ending; a line after it needs one.
+fn join(lines: &[&[u8]], newline: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        bytes.extend_from_slice(line);
+        if index + 1 < lines.len() && !line.ends_with(b"\n") {
+            bytes.extend_from_slice(newline.as_bytes());
+        }
+    }
+    bytes
+}
+
+/// A result edited by hand, with the file's line ending.
+fn encode(text: &str, newline: &str, blocker: Option<&str>) -> Result<Vec<u8>, String> {
+    if let Some(blocker) = blocker {
+        return Err(blocker.to_owned());
+    }
+    let text = text.replace("\r\n", "\n");
+    if text.contains('\r') {
+        return Err("The edited text has a carriage return without a line feed".to_owned());
+    }
+    Ok(if newline == "\r\n" {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+    .into_bytes())
+}
+
+/// The first line (1-based) that is a conflict marker as Git writes them: 7 or more `<`, `|` or `>`, then the end of
+/// the line or a space. A `=======` line alone is ordinary text (a Markdown underline); within a conflict the start
+/// marker is found first.
+pub(crate) fn conflict_marker_line(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .split(|byte| *byte == b'\n')
+        .position(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            [b'<', b'|', b'>'].iter().any(|marker| {
+                let run = line.iter().take_while(|byte| *byte == marker).count();
+                run >= 7 && matches!(line.get(run), None | Some(b' ' | b'\t'))
+            })
+        })
+        .map(|index| index + 1)
+}
+
+/// Writes `new` over the working tree file, which must still hold `expected`. On Windows the file is opened without
+/// sharing write or delete access, so no other program can write, replace or delete it from the check to the end of
+/// the write; elsewhere locks are advisory and the check and the write are only microseconds apart (see the doc). A
+/// write that fails after it started puts the expected bytes back.
+fn replace_file(file: &Path, expected: &[u8], new: &[u8], blob: &str) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ only; FILE_FLAG_OPEN_REPARSE_POINT opens a link itself, never its target.
+        options.share_mode(0x1).custom_flags(0x0020_0000);
+    }
+    let mut handle = options.open(file).map_err(|error| match error.raw_os_error() {
+        #[cfg(windows)]
+        Some(32 | 33) => "Another program has the file open; nothing was written. Close it and try again".to_owned(),
+        _ if error.kind() == io::ErrorKind::PermissionDenied => {
+            "Permission denied: the file cannot be written (read-only or locked); nothing was written".to_owned()
+        }
+        _ if error.kind() == io::ErrorKind::NotFound => STALE.to_owned(),
+        _ => format!("Could not open the file: {}; nothing was written", error.kind()),
+    })?;
+    let opened = handle
+        .metadata()
+        .map_err(|error| format!("Could not read the file: {}", error.kind()))?;
+    #[cfg(unix)]
+    let replaced = {
+        // No O_NOFOLLOW in std: the path must still name the very file that was opened.
+        use std::os::unix::fs::MetadataExt;
+        !fs::symlink_metadata(file).is_ok_and(|on_path| {
+            on_path.is_file() && on_path.ino() == opened.ino() && on_path.dev() == opened.dev()
+        })
+    };
+    #[cfg(not(unix))]
+    let replaced = false;
+    if !opened.is_file() || replaced {
+        return Err(STALE.to_owned());
+    }
+    let mut current = Vec::new();
+    (&mut handle)
+        .take(MAX_WORKTREE_BYTES as u64 + 1)
+        .read_to_end(&mut current)
+        .map_err(|error| format!("Could not read the file: {}", error.kind()))?;
+    if current != expected {
+        return Err(STALE.to_owned());
+    }
+    let write = |handle: &mut fs::File, bytes: &[u8]| -> io::Result<()> {
+        handle.rewind()?;
+        handle.write_all(bytes)?;
+        handle.set_len(bytes.len() as u64)?;
+        handle.sync_all()
+    };
+    write(&mut handle, new).map_err(|error| {
+        let restored = write(&mut handle, expected).is_ok();
+        format!(
+            "Could not write the file ({}); {}. The conflict is still in the index and the resolution is saved as \
+             blob {blob}",
+            error.kind(),
+            if restored { "its previous content was put back" } else { "it may be incomplete: `git checkout -m -- <file>` writes the conflict markers again" }
+        )
+    })
+}
+
+/// Git's `index.lock`, created exclusively as Git creates it: while it exists, no other Git process writes the index.
+/// Dropping it removes the lock (and the working copy of the index) unless `commit` made the copy the index.
+struct IndexLock {
+    index: PathBuf,
+    lock: PathBuf,
+    copy: Option<PathBuf>,
+}
+
+impl IndexLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        let index = git_path(root, "index")?;
+        let mut lock = index.clone().into_os_string();
+        lock.push(".lock");
+        let lock = PathBuf::from(lock);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(_) => Ok(Self { index, lock, copy: None }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(
+                "Another Git process is using the index (index.lock exists); nothing was written. Try again once it \
+                 has finished, or delete .git/index.lock if no Git process is running"
+                    .to_owned(),
+            ),
+            Err(error) => Err(format!("Could not lock the index: {}; nothing was written", error.kind())),
+        }
+    }
+
+    /// Makes `blob` the only (stage 0) entry of the path: Git writes it into a copy of the index, the copy is
+    /// checked, then renamed over the index while the lock is still held.
+    fn commit(
+        mut self,
+        root: &Path,
+        path_bytes: &[u8],
+        mode: &[u8],
+        blob: &str,
+    ) -> Result<(), String> {
+        let mut copy = self.index.clone().into_os_string();
+        copy.push(format!(".gitmiro-{}", std::process::id()));
+        let copy = PathBuf::from(copy);
+        self.copy = Some(copy.clone());
+        fs::copy(&self.index, &copy)
+            .map_err(|error| format!("Could not copy the index: {}", error.kind()))?;
+        let mut entry = [mode, b" ", blob.as_bytes(), b"\t", path_bytes].concat();
+        entry.push(0);
+        let mut command = git_in(root, &["update-index", "-z", "--index-info"]);
+        command.env("GIT_INDEX_FILE", &copy);
+        execute_ok(
+            command,
+            Collect {
+                input: Some(&entry),
+                ..Collect::default()
+            },
+        )?;
+        let expected = BTreeMap::from([(
+            0,
+            ConflictStage {
+                mode: mode.to_vec(),
+                object_id: blob.as_bytes().to_vec(),
+            },
+        )]);
+        if index_stages(root, path_bytes, Some(&copy))? != expected {
+            return Err("Git did not stage the resolution as expected".to_owned());
+        }
+        fs::rename(&copy, &self.index)
+            .map_err(|error| format!("Could not replace the index: {}", error.kind()))?;
+        self.copy = None;
+        Ok(())
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        if let Some(copy) = &self.copy {
+            let _ = fs::remove_file(copy);
+        }
+        let _ = fs::remove_file(&self.lock);
+    }
+}
+
+#[cfg(test)]
+#[path = "conflict_blocks_tests.rs"]
+mod tests;

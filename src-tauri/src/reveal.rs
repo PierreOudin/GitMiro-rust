@@ -66,7 +66,7 @@ fn show(
 /// The closest existing real directory on the way to `path_bytes`, and the item itself when the walk reaches it, else
 /// why it stopped: `Missing` (nothing there) or `FolderOnly` (a link, junction or file, never entered). Any other
 /// lookup error (access denied, I/O) is an error: reporting the item as deleted would be wrong.
-fn resolve(
+pub(crate) fn resolve(
     root: &Path,
     path_bytes: &[u8],
     lookup: impl Fn(&Path) -> io::Result<fs::Metadata>,
