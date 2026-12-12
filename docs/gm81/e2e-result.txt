@@ -35,7 +35,7 @@ PASS  after reload the side is kept and the other editor's text backed up
 PASS  index change refused
 PASS  index, file and backups unchanged
 PASS  after reload the new incoming entry is kept
-PASS  dialog names the submodule commit and promises no folder change  -> GitMiro keeps submodule commit fe0fe0c6574c560450db64cb38baeba56f08cb7f for module. The submodule's folder is not changed.The result is then staged: the conflict is resolved in the index, ready to commit.Nothing is changed if the file or its index entries changed since the conflict was loaded.
+PASS  dialog names the submodule commit and promises no folder change  -> GitMiro keeps submodule commit 003e614213ce876382d9ada7c887c74e9893aec9 for module. The submodule's folder is not changed.The result is then staged: the conflict is resolved in the index, ready to commit.Nothing is changed if the file or its index entries changed since the conflict was loaded.
 PASS  module staged as the incoming commit
 PASS  submodule folder untouched, no backup
 PASS  link: dialog on Cancel, then kept
