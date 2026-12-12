@@ -1,0 +1,46 @@
+PASS  fixture repository opens with three conflicts
+PASS  conflict opens with its blocks
+PASS  whole-side Keep buttons are kept
+PASS  three blocks, none decided (role=status)
+PASS  Apply is disabled while blocks are undecided
+PASS  Enter keeps the current side of block 1
+PASS  Tab moves to the next choice of the block
+PASS  Space on a line keeps that incoming line of block 3
+PASS  all blocks resolved (role=status)
+PASS  preview follows the choices  -> alpha|beta (current)|gamma|delta|epsilon|zeta (incoming)|zeta (current)|eta|theta|iota|kappa (incoming)
+PASS  choosing wrote nothing (file, stages, no lock)
+PASS  Neither is a decision that removes both sides
+PASS  Edit result focuses the text area
+PASS  block choices are locked while editing
+PASS  a conflict marker is refused (role=alert) and Apply disabled
+PASS  Discard edits returns to the block choices, focus on Edit result
+PASS  editing wrote nothing
+PASS  confirmation opens on Cancel
+PASS  Escape closes it, focus back on Apply, nothing written
+PASS  activity announces the staged resolution
+PASS  file holds the edited result
+PASS  index holds it as the only stage
+PASS  status lists it as staged
+PASS  focus moves to the commit message
+PASS  other conflict and neighbour untouched
+PASS  no index.lock left
+PASS  second conflict opens
+PASS  the write is refused with an alert
+PASS  the external edit is kept and nothing staged
+PASS  focus moves to Reload conflict
+PASS  choices are kept after the refusal
+PASS  reload keeps the choices of identical blocks
+PASS  reload focuses the resolver heading
+PASS  Write file only writes the file
+PASS  Write file only stages nothing (stages 1, 2, 3 kept)
+PASS  the file is still listed as conflicting
+PASS  third conflict opens
+PASS  dark: theme saved
+PASS  dark: the resolver keeps its choices
+PASS  dark_blue: theme saved
+PASS  dark_blue: the resolver keeps its choices
+PASS  custom: theme saved
+PASS  custom: the resolver keeps its choices
+PASS  second.txt still untouched
+
+44/44 passed

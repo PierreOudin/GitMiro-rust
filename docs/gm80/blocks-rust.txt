@@ -1,0 +1,45 @@
+# two blocks (git merge: 2 conflicts)
+C ["1\n"]
+X ["2 current\n"] | ["2 incoming\n"]
+C ["3\n", "4\n", "5\n", "6\n", "7\n"]
+X ["8 current\n"] | ["8 incoming\n"]
+C ["9\n", "10\n"]
+# touching changes (git merge: 1 conflicts)
+C ["1\n"]
+X ["2c\n", "3\n"] | ["2\n", "3i\n"]
+C ["4\n"]
+X ["5c\n", "6\n"] | ["5\n", "6i\n"]
+C ["7\n"]
+# three blocks (git merge: 1 conflicts)
+X ["a current\n"] | ["a incoming\n"]
+C ["-\n"]
+X ["b current\n"] | ["b incoming\n"]
+C ["-\n"]
+X ["c current\n"] | ["c incoming\n"]
+# lines to pick (git merge: 1 conflicts)
+C ["a\n"]
+X ["c1\n", "c2\n", "c3\n"] | ["i1\n", "i2\n"]
+C ["b\n"]
+# no newline at end (git merge: 1 conflicts)
+C ["a\n"]
+X ["current"] | ["incoming"]
+# one side without newline (git merge: 1 conflicts)
+C ["a\n"]
+X ["current"] | ["incoming\n"]
+# crlf (git merge: 1 conflicts)
+C ["a\r\n"]
+X ["current\r\n"] | ["incoming\r\n"]
+C ["c\r\n"]
+# add/add, same ends (git merge: 1 conflicts)
+C ["same\n"]
+X ["current\n"] | ["incoming\n"]
+C ["end\n"]
+# add/add, same middle (git merge: 1 conflicts)
+X ["x\n", "mid\n", "y\n"] | ["z\n", "mid\n", "w\n"]
+# same first line in block (git merge: 1 conflicts)
+C ["a\n", "k\n"]
+X ["c1\n"] | ["i1\n"]
+C ["b\n"]
+# same change and a conflict (git merge: 1 conflicts)
+C ["1\n", "B\n", "3\n", "4\n"]
+X ["c\n"] | ["i\n"]
