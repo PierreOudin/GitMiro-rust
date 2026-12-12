@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { revealLabel, revealMessage } from "../src/reveal.ts";
-
-test("the action name starts with its visible text and names the file", () => {
-  assert.equal(revealLabel("src/main.rs"), "Show src/main.rs in file explorer");
-  assert.ok(revealLabel("dossier à espaces/fi,chier.txt").startsWith("Show "));
-});
+import { revealMessage } from "../src/reveal.ts";
 
 test("each outcome gets its own status message", () => {
   assert.equal(revealMessage("a.txt", "selected"), "Showing a.txt in the file explorer");

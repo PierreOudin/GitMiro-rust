@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
-import { type Revealed, revealLabel, revealMessage } from "./reveal";
+import { type Revealed, revealMessage } from "./reveal";
 import {
   type Hunk,
   type HunkSelection,
@@ -962,7 +962,7 @@ function App() {
                     <button
                       className="button button-secondary"
                       type="button"
-                      aria-label={revealLabel(selectedDiff.path)}
+                      aria-label={`Show ${selectedDiff.path} in file explorer`}
                       onClick={() => void revealInFileManager(selectedDiff.path, selectedDiff.pathBytes)}
                     >
                       Show in file explorer
@@ -1172,7 +1172,7 @@ function App() {
                               <button
                                 className="status-action"
                                 type="button"
-                                aria-label={revealLabel(entry.path)}
+                                aria-label={`Show ${entry.path} in file explorer`}
                                 title="Show in file explorer"
                                 onClick={() => void revealInFileManager(entry.path, entry.path_bytes)}
                               >

@@ -109,19 +109,7 @@ fn windows_unsafe(name: &[u8]) -> bool {
 }
 
 /// Starts a file manager command without a shell. Explorer's exit code means nothing (it is non-zero on success), so
-/// on Windows a started process counts as success.
-#[cfg(windows)]
-pub(crate) fn launch(command: &mut Command) -> io::Result<bool> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| true)
-}
-
-/// Starts a file manager command without a shell and waits a few seconds for its status.
-#[cfg(not(windows))]
+/// on Windows a started process counts as success; elsewhere its status is awaited a few seconds.
 pub(crate) fn launch(command: &mut Command) -> io::Result<bool> {
     use std::time::{Duration, Instant};
 
@@ -130,6 +118,9 @@ pub(crate) fn launch(command: &mut Command) -> io::Result<bool> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    if cfg!(windows) {
+        return Ok(true);
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
@@ -144,33 +135,28 @@ pub(crate) fn launch(command: &mut Command) -> io::Result<bool> {
 
 #[cfg(windows)]
 fn select_command(item: &Path) -> Command {
-    explorer(format!("/select,{}", explorer_path(item)))
+    explorer("/select,", item)
 }
 
 #[cfg(windows)]
 fn open_command(folder: &Path) -> Command {
-    explorer(explorer_path(folder))
-}
-
-#[cfg(windows)]
-fn explorer(argument: String) -> Command {
-    use std::os::windows::process::CommandExt;
-
-    // Explorer is a GUI program: no console window opens.
-    let mut command = Command::new("explorer.exe");
-    command.raw_arg(argument);
-    command
+    explorer("", folder)
 }
 
 /// Explorer parses its own command line and splits an unquoted path at commas, so the path is always quoted (Windows
-/// paths cannot contain `"`). Git reports the root with `/` separators, which Explorer does not accept.
+/// paths cannot contain `"`). Git reports the root with `/` separators, which Explorer does not accept. Explorer is a
+/// GUI program: no console window opens.
 #[cfg(windows)]
-fn explorer_path(path: &Path) -> String {
+fn explorer(prefix: &str, path: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+
     let mut text = path.to_string_lossy().replace('/', "\\");
     if text.ends_with('\\') {
         text.push('.'); // a drive root: `"C:\"` would end with an escaped quote
     }
-    format!("\"{text}\"")
+    let mut command = Command::new("explorer.exe");
+    command.raw_arg(format!("{prefix}\"{text}\""));
+    command
 }
 
 #[cfg(target_os = "macos")]
@@ -252,18 +238,13 @@ mod tests {
         let started = RefCell::new(Vec::new());
         let result = reveal(root, path, |command: &mut Command| {
             let mut started = started.borrow_mut();
-            started.push(
-                std::iter::once(command.get_program())
-                    .chain(command.get_args())
-                    .map(ToOwned::to_owned)
-                    .collect(),
-            );
+            started.push(args(command));
             answer(started.len() - 1)
         });
         (result, started.into_inner())
     }
 
-    fn args(command: Command) -> Vec<OsString> {
+    fn args(command: &Command) -> Vec<OsString> {
         std::iter::once(command.get_program())
             .chain(command.get_args())
             .map(ToOwned::to_owned)
@@ -271,11 +252,11 @@ mod tests {
     }
 
     fn selects(path: &Path) -> Vec<OsString> {
-        args(select_command(path))
+        args(&select_command(path))
     }
 
     fn opens(path: &Path) -> Vec<OsString> {
-        args(open_command(path))
+        args(&open_command(path))
     }
 
     /// Reveals `path` with a file manager that works and returns what it was asked to show.

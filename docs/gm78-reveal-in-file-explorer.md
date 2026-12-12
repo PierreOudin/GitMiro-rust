@@ -107,7 +107,7 @@ Automated (Windows 11 Enterprise 26200, and Linux in WSL2 Ubuntu for the Unix co
   non-UTF-8 name selected on Linux, refused on Windows; select failure or missing program falls back to the folder, then
   a visible error; the real launcher reports a missing program; index, worktree, status and `.git` unchanged.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (Windows and Linux), full `cargo test` (Windows).
-- `npm test` (`tests/reveal.test.mjs`: accessible name, one message per outcome), `npm run build`.
+- `npm test` (`tests/reveal.test.mjs`: one message per outcome), `npm run build`.
 - Manual: `dbus-send ... ShowItems` exits with 1 when no `FileManager1` service runs (WSL Ubuntu).
 
 Real application (release `gitmiro.exe`, WebView2 driven over CDP with real Enter and Tab keys; Explorer windows read
