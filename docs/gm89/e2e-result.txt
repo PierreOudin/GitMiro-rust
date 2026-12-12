@@ -1,5 +1,6 @@
+work directory: %TEMP%\gitmiro-gm89-e4MiYe
 PASS  repository opens and the HEAD of the branch list is shown
-PASS  HEAD attached: branch and commit  -> On main at 9b03109
+PASS  HEAD attached: branch and commit  -> On main at dd3bb5b
 PASS  main: current, 1 ahead 0 behind  -> current,↑1 ↓0
 PASS  gone upstream marked gone  -> gone
 PASS  unmappable upstream settings marked
@@ -59,7 +60,7 @@ PASS  rename opens on created
 PASS  renamed
 PASS  selection follows the new name
 PASS  delete merged opens
-PASS  delete dialog: name, commit, upstream, local only, safety rules  -> Branch merged at 86bddf3. Upstream: none.Only the local branch and its settings are deleted; no remote branch is changed.GitMiro deletes it only if every one of its commits is also on another local branch, a tag or a remote-tracking branch, and Git agrees that it is merged (into its upstream, else into HEAD). Otherwise nothing is deleted and the reason is shown. There is no forced delete.Refused, with nothing changed, if the repository changes before you confirm.
+PASS  delete dialog: name, commit, upstream, local only, safety rules  -> Branch merged at 8b81bca. Upstream: none.Only the local branch and its settings are deleted; no remote branch is changed.GitMiro deletes it only if every one of its commits is also on another local branch, a tag or a remote-tracking branch, and Git agrees that it is merged (into its upstream, else into HEAD). Otherwise nothing is deleted and the reason is shown. There is no forced delete.Refused, with nothing changed, if the repository changes before you confirm.
 PASS  merged deleted
 PASS  delete unique opens
 PASS  unique refused: its commit would be lost  -> 'unique' holds 1 commit(s) that no other branch, tag or remote-tracking branch holds: deleting it would leave them only in the reflog. Merge or push them first. Nothing was changed

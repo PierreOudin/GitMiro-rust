@@ -1,17 +1,23 @@
 // GM-89 real-app driver: the branch panel and its confirmations on the release GitMiro exe (WebView2), driven over the
-// DevTools protocol with real key events. Every Git state is read with Git after each step; only temporary
-// repositories under <workDir> are used.
-// usage: node docs/gm89/e2e-branches.mjs <exe> <workDir> <shotsDir>
+// DevTools protocol with real key events. Every Git state is read with Git after each step; the repositories and the
+// WebView2 profile live in a new temporary directory created by this run (e2e-workdir.mjs), removed only after a
+// fully passing run. The screenshots directory is only written to, never emptied.
+// usage: node docs/gm89/e2e-branches.mjs <exe> <shotsDir>
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createWorkDir } from "./e2e-workdir.mjs";
 
-const [exe, work, shots] = process.argv.slice(2);
-rmSync(work, { recursive: true, force: true });
-mkdirSync(work, { recursive: true });
+const args = process.argv.slice(2);
+if (args.length !== 2 || !existsSync(args[0]) || !statSync(args[0]).isFile()) {
+  console.error("usage: node docs/gm89/e2e-branches.mjs <exe> <shotsDir>  (the working directory is created in the temp folder)");
+  process.exit(2);
+}
+const [exe, shots] = args;
 mkdirSync(shots, { recursive: true });
-writeFileSync(join(work, "empty-gitconfig"), "");
-const env = { ...process.env, GIT_CONFIG_GLOBAL: join(work, "empty-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+const { work, gitConfig, webviewData, cleanup } = createWorkDir();
+console.log(`work directory: ${work}`);
+const env = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
 
 // Fixture: a bare origin; main one commit ahead of origin/main; merged (on base), unique (own commit), topic,
 // conflict (shared.txt differs), gone (its upstream deleted on the remote), unmapped (settings of no remote), wtbranch
@@ -84,16 +90,23 @@ const check = (name, ok, detail = "") => {
 let app, ws, send;
 async function launch() {
   app = spawn(exe, [], {
-    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, WEBVIEW2_USER_DATA_FOLDER: join(work, "webview-data") },
+    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, WEBVIEW2_USER_DATA_FOLDER: webviewData },
     stdio: "ignore",
   });
+  const exit = new Promise((r) => app.once("exit", r));
+  app.once("error", () => {}); // a spawn failure is reported below as "no DevTools page"
   let url;
   for (let i = 0; i < 100 && !url; i++) {
     try { url = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((t) => t.type === "page")?.webSocketDebuggerUrl; } catch {}
     if (!url) await sleep(200);
   }
+  if (!url) throw new Error("no DevTools page on port " + PORT);
   ws = new WebSocket(url);
-  await new Promise((r) => (ws.onopen = r));
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error("DevTools connection failed"));
+    exit.then(() => reject(new Error("the app exited before DevTools connected")));
+  });
   let nextId = 1;
   const pending = new Map();
   ws.onmessage = (m) => {
@@ -109,12 +122,27 @@ async function launch() {
   await send("Runtime.enable");
   await waitFor("document.querySelector('.titlebar') !== null");
 }
+/** WebView2 processes running on this run's profile (it is in their command line); `stop` ends them by force. */
+const webviewProcesses = (stop = false) => execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command",
+  `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${webviewData.replaceAll("'", "''")}') } | ForEach-Object { ${stop ? "Stop-Process -Force -Id $_.ProcessId; " : ""}$_.ProcessId }`],
+  { encoding: "utf8" }).split(/\s+/).filter(Boolean);
+/** Closes the app whatever stage launch() reached: WM_CLOSE first, then the whole process tree by force; then waits
+ * for the WebView2 processes of this run's profile to end, and ends the ones still running after 15 s. */
 async function quit() {
-  ws.close();
-  const exited = new Promise((r) => app.once("exit", r));
-  try { execFileSync("taskkill", ["/PID", String(app.pid)], { stdio: "ignore" }); } catch {}
-  if (await Promise.race([exited.then(() => true), sleep(10000)]) !== true) app.kill();
-  await exited;
+  ws?.close();
+  if (!app?.pid) return;
+  if (app.exitCode === null && app.signalCode === null) {
+    const exited = new Promise((r) => app.once("exit", r));
+    try { execFileSync("taskkill", ["/PID", String(app.pid)], { stdio: "ignore" }); } catch {}
+    if (await Promise.race([exited.then(() => true), sleep(10000)]) !== true) {
+      try { execFileSync("taskkill", ["/T", "/F", "/PID", String(app.pid)], { stdio: "ignore" }); } catch { app.kill(); }
+      await exited;
+    }
+  }
+  for (const end = Date.now() + 15000; webviewProcesses().length && Date.now() < end; await sleep(500));
+  const stopped = webviewProcesses(true);
+  if (stopped.length) console.log(`stopped WebView2 processes still running: ${stopped.join(" ")}`);
+  if (webviewProcesses().length) console.log("WebView2 processes of this run are still running");
 }
 const ev = async (expression) => {
   const r = await send("Runtime.evaluate", { expression: `(async()=>{${expression}})()`, awaitPromise: true, returnByValue: true });
@@ -367,8 +395,12 @@ try {
 } catch (error) {
   check("driver ran to the end", false, String(error?.stack ?? error));
 } finally {
-  if (ws) await quit();
+  await quit();
 }
 const failed = results.filter((result) => !result.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
+if (failed.length) console.log(`kept for inspection: ${work}`);
+else {
+  try { cleanup(); } catch (error) { console.log(`could not remove ${work}: ${error.message}`); }
+}
 process.exit(failed.length ? 1 : 0);

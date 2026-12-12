@@ -61,8 +61,26 @@ worktree targets, upstream targets, fresh read used instead of the shown id, bra
 create from HEAD/branch/unborn, args of every command (camelCase, nulls to remove), success/stale/partial reloads and
 no retry, request guard (other repository, reopened, latest list).
 
-`docs/gm89/e2e-branches.mjs`: release exe in WebView2 over CDP with real keys, temporary repositories only; result in
-`docs/gm89/e2e-result.txt`.
+`docs/gm89/e2e-branches.mjs`: release exe in WebView2 over CDP with real keys (81 checks); result in
+`docs/gm89/e2e-result.txt`. Run it on Windows, from the repository root, after `npm run tauri build -- --no-bundle`:
+
+```bash
+node docs/gm89/e2e-branches.mjs src-tauri/target/release/gitmiro.exe <shotsDir>
+```
+
+The working directory is never an argument (the old `<exe> <workDir> <shotsDir>` form is refused):
+`docs/gm89/e2e-workdir.mjs` creates a new one with `mkdtemp` (`%TEMP%\gitmiro-gm89-XXXXXX`, printed first). It holds
+every Git fixture, the empty global Git config and the WebView2 profile (`WEBVIEW2_USER_DATA_FOLDER`). The app is
+closed at the end whatever happened, even when DevTools never connected: `taskkill` (WM_CLOSE), then the process tree
+by force after 10 s, then the WebView2 processes still running on this profile after 15 s. After a fully passing run
+that directory, and only it, is removed (its `cleanup` takes no path); after a failure it is kept and its path is
+printed. `<shotsDir>` is created if needed and only written to (seven PNGs), never emptied.
+
+`tests/e2e-workdir.test.mjs` (7) covers it without launching the app: a pre-existing directory with a sentinel
+(even with the same prefix) survives, two runs get distinct directories, root, home, the source repository and an
+argument passed to `cleanup` are never targets, the driver's only other deletion is the hook file, the old form and a
+missing exe are refused before any file is touched, profile and fixtures stay inside the run's directory, and
+screenshots survive the cleanup.
 
 ## Limits
 
