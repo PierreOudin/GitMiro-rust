@@ -1,6 +1,7 @@
 //! GM-87 (US5.3): list local and remote-tracking branches, create a branch and switch to it, switch to a local branch,
-//! create a local branch from a remote-tracking one with its upstream. Contract, protections and limits:
-//! `docs/gm87-branches-backend.md`.
+//! create a local branch from a remote-tracking one with its upstream. GM-88: rename a local branch, delete one whose
+//! commits another branch, tag or remote-tracking branch keeps, set or remove an upstream. Contracts, protections and
+//! limits: `docs/gm87-branches-backend.md`, `docs/gm88-branches-backend.md`.
 //!
 //! Every mutation is refused unless HEAD, the index and the working tree read as they did for the page's `token`
 //! (from `list`: the status plus the bytes of every changed or untracked file), and its target ref still holds the
@@ -12,8 +13,9 @@ use crate::{
     Collect, MAX_HISTORY_REFS_BYTES, conflict_blocks::fault, execute, execute_ok, git_in,
     git_output, history_head, is_object_id, optional_text, parse_status, stderr_text, stdout_text,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -64,6 +66,14 @@ pub(crate) struct Upstream {
     pub(crate) behind: Option<u32>,
 }
 
+/// `branch.<name>.remote` and `branch.<name>.merge` as Git reads them (every config file), several values joined with
+/// newlines as `git config --get-all` prints them. Present without an upstream when Git cannot map them to a ref.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct UpstreamConfig {
+    pub(crate) remote: Option<String>,
+    pub(crate) merge: Option<String>,
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Branch {
     /// Full ref name, the identity the page sends back.
@@ -77,6 +87,9 @@ pub(crate) struct Branch {
     /// HEAD is this branch.
     pub(crate) current: bool,
     pub(crate) upstream: Option<Upstream>,
+    /// The settings behind `upstream` (empty for remote-tracking branches): GM-88 changes them only while they read
+    /// as shown.
+    pub(crate) config: UpstreamConfig,
     /// Another worktree has this branch checked out: it cannot be checked out here.
     pub(crate) worktree: Option<String>,
 }
@@ -96,6 +109,8 @@ struct State {
     conflicts: bool,
     /// Why the working tree could not be fingerprinted: every mutation is then refused.
     unverifiable: Option<String>,
+    /// Upstream settings by branch name, also for a name no branch has (left by a failed rename or delete).
+    config: HashMap<String, UpstreamConfig>,
 }
 
 impl State {
@@ -112,7 +127,8 @@ pub(crate) fn list(root: &Path) -> Result<Branches, String> {
 
 fn read(root: &Path) -> Result<State, String> {
     let head = head(root)?;
-    let (local, remote) = refs(root, &head)?;
+    let config = branch_config(root)?;
+    let (local, remote) = refs(root, &head, &config)?;
     let status = execute_ok(
         git_in(
             root,
@@ -156,7 +172,55 @@ fn read(root: &Path) -> Result<State, String> {
         },
         conflicts,
         unverifiable,
+        config,
     })
+}
+
+fn branch_config(root: &Path) -> Result<HashMap<String, UpstreamConfig>, String> {
+    let (output, _) = execute(
+        git_in(
+            root,
+            &[
+                "config",
+                "-z",
+                "--get-regexp",
+                r"^branch\..*\.(remote|merge)$",
+            ],
+        ),
+        Collect {
+            stdout_limit: MAX_HISTORY_REFS_BYTES,
+            ..Collect::default()
+        },
+    )?;
+    // 1: no such setting.
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err(stderr_text(&output));
+    }
+    let mut config = HashMap::<String, UpstreamConfig>::new();
+    // `key<LF>value<NUL>`, the key being `branch.<name>.remote` or `.merge` (a branch name holds no LF).
+    for entry in String::from_utf8_lossy(&output.stdout).split_terminator('\0') {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some((name, variable)) = key
+            .strip_prefix("branch.")
+            .and_then(|key| key.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let settings = config.entry(name.to_owned()).or_default();
+        let field = if variable == "remote" {
+            &mut settings.remote
+        } else {
+            &mut settings.merge
+        };
+        match field {
+            Some(values) => {
+                values.push('\n');
+                values.push_str(value);
+            }
+            None => *field = Some(value.to_owned()),
+        }
+    }
+    Ok(config)
 }
 
 /// What the status does not show: the bytes, type and executable bit of every untracked file and of every tracked
@@ -316,7 +380,11 @@ fn short_name(refname: &str) -> &str {
         .unwrap_or(refname)
 }
 
-fn refs(root: &Path, head: &Head) -> Result<(Vec<Branch>, Vec<Branch>), String> {
+fn refs(
+    root: &Path,
+    head: &Head,
+    config: &HashMap<String, UpstreamConfig>,
+) -> Result<(Vec<Branch>, Vec<Branch>), String> {
     let mut command = git_in(
         root,
         &[
@@ -353,16 +421,23 @@ fn refs(root: &Path, head: &Head) -> Result<(Vec<Branch>, Vec<Branch>), String> 
                 .zip(here.as_ref())
                 .is_none_or(|(path, here)| path != *here))
         .then(|| (*worktree).to_owned());
+        let is_local = refname.starts_with("refs/heads/");
+        let name = short_name(refname);
         let branch = Branch {
             refname: refname.to_owned(),
-            name: short_name(refname).to_owned(),
+            name: name.to_owned(),
             id: (*id).to_owned(),
             symbolic_target: (!symref.is_empty()).then(|| (*symref).to_owned()),
             current,
             upstream: (!upstream.is_empty()).then(|| tracking(upstream, track)),
+            config: config
+                .get(name)
+                .filter(|_| is_local)
+                .cloned()
+                .unwrap_or_default(),
             worktree,
         };
-        if refname.starts_with("refs/heads/") {
+        if is_local {
             local.push(branch);
         } else {
             remote.push(branch);
@@ -404,7 +479,7 @@ fn checked(root: &Path, token: &str) -> Result<State, String> {
     let state = read(root)?;
     if let Some(error) = &state.unverifiable {
         return Err(format!(
-            "The local changes could not be checked ({error}), so the switch cannot be confirmed safely. Nothing was \
+            "The local changes could not be checked ({error}), so the action cannot be confirmed safely. Nothing was \
              changed"
         ));
     }
@@ -428,13 +503,13 @@ fn checked(root: &Path, token: &str) -> Result<State, String> {
     for ((_, operation), path) in markers.iter().zip(paths.lines()) {
         if Path::new(path).exists() {
             return Err(format!(
-                "{operation} is in progress: finish or abort it before switching branches. Nothing was changed"
+                "{operation} is in progress: finish or abort it before changing branches. Nothing was changed"
             ));
         }
     }
     if state.conflicts {
         return Err(
-            "The index has unresolved conflicts: resolve them before switching branches. Nothing was changed"
+            "The index has unresolved conflicts: resolve them before changing branches. Nothing was changed"
                 .to_owned(),
         );
     }
@@ -566,12 +641,7 @@ pub(crate) fn checkout(
         return Err("Only a local branch can be checked out. Nothing was changed".to_owned());
     }
     let branch = find(&state.branches.local, refname, expected_id)?;
-    if let Some(worktree) = &branch.worktree {
-        return Err(format!(
-            "'{}' is checked out in another worktree ({worktree}). Nothing was changed",
-            branch.name
-        ));
-    }
+    not_in_other_worktree(branch)?;
     check_leaving(root, &state.branches.head, expected_id)?;
     switch(root, &state, &branch.name, expected_id, false)
 }
@@ -753,6 +823,385 @@ fn undo(root: &Path, before: &State, created: Option<(&str, &str)>, error: &str)
         ),
     }
     message
+}
+
+fn not_in_other_worktree(branch: &Branch) -> Result<(), String> {
+    match &branch.worktree {
+        Some(worktree) => Err(format!(
+            "'{}' is checked out in another worktree ({worktree}). Nothing was changed",
+            branch.name
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The local branch `refname` as listed, still at `expected_id`.
+fn local_branch<'a>(
+    state: &'a State,
+    refname: &str,
+    expected_id: &str,
+) -> Result<&'a Branch, String> {
+    if !refname.starts_with("refs/heads/") {
+        return Err("Choose a local branch. Nothing was changed".to_owned());
+    }
+    find(&state.branches.local, refname, expected_id)
+}
+
+/// Runs Git and returns its error, also when it could not start or its outcome was lost (`point`: a fault injected
+/// after Git ran). The caller reads the repository again either way.
+fn run(root: &Path, args: &[&str], point: &'static str) -> Option<String> {
+    let ran = execute(git_in(root, args), Collect::default()).and_then(|(output, _)| {
+        fault(point)
+            .map(|()| output)
+            .map_err(|error| error.to_string())
+    });
+    match ran {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(stderr_text(&output)),
+        Err(error) => Some(error),
+    }
+}
+
+/// The repository after Git stopped. Unreadable: nothing is claimed, changed or not.
+fn read_after(root: &Path, what: &str, error: Option<&str>) -> Result<State, String> {
+    fault("read-after")
+        .map_err(|error| error.to_string())
+        .and_then(|()| read(root))
+        .map_err(|read_error| {
+            format!(
+                "Could not tell whether {what} ({}): the branches could not be read again: {read_error}. Reload the \
+                 repository and review the branches before going on",
+                error.unwrap_or("Git reported success")
+            )
+        })
+}
+
+fn settings(state: &State, name: &str) -> UpstreamConfig {
+    state.config.get(name).cloned().unwrap_or_default()
+}
+
+/// Renames the local branch `refname` (still at `expected_id`) to `new_name` with `git branch --move`, never `-M`: the
+/// commits, the reflog and the upstream settings move with it, HEAD follows when it is the current branch, the index
+/// and the working tree are not touched.
+pub(crate) fn rename(
+    root: &Path,
+    refname: &str,
+    expected_id: &str,
+    new_name: &str,
+    token: &str,
+) -> Result<(), String> {
+    let state = checked(root, token)?;
+    let branch = local_branch(&state, refname, expected_id)?;
+    not_in_other_worktree(branch)?;
+    check_new_name(root, new_name, &state)?;
+    // Git would merge them into the renamed branch's own settings.
+    if state.config.contains_key(new_name) {
+        return Err(format!(
+            "Upstream settings for '{new_name}' are left from an earlier branch (branch.{new_name}.remote or \
+             .merge): remove them first. Nothing was changed"
+        ));
+    }
+    let error = run(
+        root,
+        &["branch", "--move", "--", &branch.name, new_name],
+        "rename-output",
+    );
+    let what = format!("'{}' was renamed to '{new_name}'", branch.name);
+    let now = read_after(root, &what, error.as_deref())?;
+    renamed(&state, &now, branch, new_name, error)
+}
+
+/// Checks what the rename reached: the new ref on the same commit, the old one gone, the settings moved and HEAD
+/// following the current branch; or nothing changed; or which part happened, and how to finish it.
+fn renamed(
+    before: &State,
+    now: &State,
+    old: &Branch,
+    new_name: &str,
+    error: Option<String>,
+) -> Result<(), String> {
+    let new_ref = format!("refs/heads/{new_name}");
+    let at = |refname: &str| {
+        now.branches
+            .local
+            .iter()
+            .find(|branch| branch.refname == refname)
+            .map(|branch| branch.id.as_str())
+    };
+    let (old_at, new_at) = (at(&old.refname), at(&new_ref));
+    let none = UpstreamConfig::default();
+    let head = if old.current {
+        matches!(&now.branches.head, Head::Attached { refname, id, .. } if *refname == new_ref && *id == old.id)
+    } else {
+        now.branches.head == before.branches.head
+    };
+    let (old_settings, new_settings) = (settings(now, &old.name), settings(now, new_name));
+    if old_at.is_none()
+        && new_at == Some(old.id.as_str())
+        && new_settings == old.config
+        && old_settings == none
+        && head
+    {
+        return error.map_or(Ok(()), |error| {
+            Err(format!(
+                "Renamed '{}' to '{new_name}', but Git reported an error afterwards: {error}",
+                old.name
+            ))
+        });
+    }
+    let error = error.unwrap_or_else(|| "Git reported success".to_owned());
+    if old_at == Some(old.id.as_str())
+        && new_at.is_none()
+        && old_settings == old.config
+        && new_settings == none
+        && now.same_as(before)
+    {
+        return Err(format!(
+            "Could not rename '{}': {error}. Nothing was changed",
+            old.name
+        ));
+    }
+    let state = |name: &str, at: Option<&str>| match at {
+        Some(id) => format!("'{name}' is on {id}"),
+        None => format!("'{name}' does not exist"),
+    };
+    let mut message = format!(
+        "'{}' was only partly renamed to '{new_name}' ({error}). Now {}, {}, HEAD is {}",
+        old.name,
+        state(&old.name, old_at),
+        state(new_name, new_at),
+        now.branches.head.token()
+    );
+    if old.config != none && old_settings == old.config && new_settings == none {
+        message.push_str(&format!(
+            "; the upstream settings are still under '{0}' (move them with `git config --rename-section \
+             branch.{0} branch.{new_name}`)",
+            old.name
+        ));
+    }
+    if old_at.is_none() && new_at.is_none() {
+        message.push_str(&format!(
+            "; no name holds commit {0} any more: recreate the branch with `git branch {new_name} {0}`",
+            old.id
+        ));
+    }
+    message.push_str(". Reload the branches and review them before going on");
+    Err(message)
+}
+
+/// Deletes the local branch `refname` (still at `expected_id`) with `git branch --delete`, never `-D`, and only when
+/// every commit it holds is also held by another local branch, a tag or a remote-tracking branch: one kept only by the
+/// reflog counts as lost. Git then applies its own check (merged into the upstream, or into HEAD without one).
+pub(crate) fn delete(
+    root: &Path,
+    refname: &str,
+    expected_id: &str,
+    token: &str,
+) -> Result<(), String> {
+    let state = checked(root, token)?;
+    let branch = local_branch(&state, refname, expected_id)?;
+    if branch.current {
+        return Err(format!(
+            "'{}' is the current branch: switch to another branch before deleting it. Nothing was changed",
+            branch.name
+        ));
+    }
+    not_in_other_worktree(branch)?;
+    // `--exclude` takes a glob; a branch name holds none of `*?[\`.
+    let exclude = format!("--exclude={}", branch.name);
+    let only_here = crate::git_text(
+        root,
+        &[
+            "rev-list",
+            "--count",
+            &branch.id,
+            "--not",
+            &exclude,
+            "--branches",
+            "--tags",
+            "--remotes",
+        ],
+    )?;
+    if only_here != "0" {
+        return Err(format!(
+            "'{}' holds {only_here} commit(s) that no other branch, tag or remote-tracking branch holds: deleting it \
+             would leave them only in the reflog. Merge or push them first. Nothing was changed",
+            branch.name
+        ));
+    }
+    let error = run(
+        root,
+        &["branch", "--delete", "--", &branch.name],
+        "delete-output",
+    );
+    let what = format!("'{}' was deleted", branch.name);
+    let now = read_after(root, &what, error.as_deref())?;
+    deleted(&state, &now, branch, error)
+}
+
+fn deleted(
+    before: &State,
+    now: &State,
+    branch: &Branch,
+    error: Option<String>,
+) -> Result<(), String> {
+    let name = &branch.name;
+    match now
+        .branches
+        .local
+        .iter()
+        .find(|after| after.refname == branch.refname)
+    {
+        // `git branch -d` deletes the ref, then warns but succeeds when it cannot remove the settings.
+        None if now.config.contains_key(name) => Err(format!(
+            "Deleted '{name}' (it was on {}), but its upstream settings remain{}: a new branch named '{name}' would \
+             inherit them. Remove them with `git config --remove-section branch.{name}`",
+            branch.id,
+            error.map(|error| format!(" ({error})")).unwrap_or_default()
+        )),
+        None => error.map_or(Ok(()), |error| {
+            Err(format!(
+                "Deleted '{name}' (it was on {}), but Git reported an error afterwards: {error}",
+                branch.id
+            ))
+        }),
+        Some(after) if after.id == branch.id => {
+            let error = error.unwrap_or_else(|| "Git reported success".to_owned());
+            if now.same_as(before) && after.config == branch.config {
+                Err(format!(
+                    "Could not delete '{name}': {error}. Nothing was changed"
+                ))
+            } else {
+                Err(format!(
+                    "Could not delete '{name}': {error}. The branch was kept, but the repository changed meanwhile; \
+                     reload and review it before going on"
+                ))
+            }
+        }
+        Some(after) => Err(format!(
+            "'{name}' moved to {} while it was being deleted (another program changed it) and was kept. Reload the \
+             branches and try again",
+            after.id
+        )),
+    }
+}
+
+/// Sets the upstream of the local branch `refname` (still at `expected_id`) to `upstream`, a remote-tracking branch
+/// or another local branch still at its id, or removes it (`None`). Refused unless its settings and upstream still
+/// read as shown (`expected_config`, `expected_upstream`): the token does not cover the config. Never fetches,
+/// creates a remote branch or switches.
+pub(crate) fn set_upstream(
+    root: &Path,
+    refname: &str,
+    expected_id: &str,
+    expected_config: &UpstreamConfig,
+    expected_upstream: Option<&str>,
+    upstream: Option<(&str, &str)>,
+    token: &str,
+) -> Result<(), String> {
+    let state = checked(root, token)?;
+    let branch = local_branch(&state, refname, expected_id)?;
+    if branch.config != *expected_config
+        || branch.upstream.as_ref().map(|shown| shown.refname.as_str()) != expected_upstream
+    {
+        return Err(format!(
+            "The upstream of '{}' changed since it was shown. Nothing was changed; reload the branches and try again",
+            branch.name
+        ));
+    }
+    let set_to;
+    let args = match upstream {
+        Some((target, target_id)) => {
+            let candidates = if target.starts_with("refs/remotes/") && !target.ends_with("/HEAD") {
+                &state.branches.remote
+            } else if target.starts_with("refs/heads/") && target != refname {
+                &state.branches.local
+            } else {
+                return Err(
+                    "Choose a remote-tracking branch or another local branch as the upstream. Nothing was changed"
+                        .to_owned(),
+                );
+            };
+            find(candidates, target, target_id)?;
+            set_to = format!("--set-upstream-to={target}");
+            ["branch", set_to.as_str(), "--", branch.name.as_str()]
+        }
+        None if branch.config == UpstreamConfig::default() => {
+            return Err(format!(
+                "'{}' has no upstream. Nothing was changed",
+                branch.name
+            ));
+        }
+        None => ["branch", "--unset-upstream", "--", branch.name.as_str()],
+    };
+    let error = run(root, &args, "upstream-output");
+    let what = format!("the upstream of '{}' was changed", branch.name);
+    let now = read_after(root, &what, error.as_deref())?;
+    upstream_changed(
+        &state,
+        &now,
+        branch,
+        upstream.map(|(target, _)| target),
+        error,
+    )
+}
+
+fn upstream_changed(
+    before: &State,
+    now: &State,
+    branch: &Branch,
+    target: Option<&str>,
+    error: Option<String>,
+) -> Result<(), String> {
+    let name = &branch.name;
+    let Some(after) = now
+        .branches
+        .local
+        .iter()
+        .find(|after| after.refname == branch.refname)
+    else {
+        return Err(format!(
+            "'{name}' no longer exists after its upstream was changed ({}); reload the branches",
+            error.as_deref().unwrap_or("Git reported success")
+        ));
+    };
+    let (done, what) = match target {
+        Some(target) => (
+            after
+                .upstream
+                .as_ref()
+                .is_some_and(|upstream| upstream.refname == target && !upstream.gone),
+            format!("set to '{}'", short_name(target)),
+        ),
+        None => (
+            after.config == UpstreamConfig::default(),
+            "removed".to_owned(),
+        ),
+    };
+    if done {
+        return error.map_or(Ok(()), |error| {
+            Err(format!(
+                "The upstream of '{name}' was {what}, but Git reported an error afterwards: {error}"
+            ))
+        });
+    }
+    let error = error.unwrap_or_else(|| "Git reported success".to_owned());
+    if after.config == branch.config && after.upstream == branch.upstream && now.same_as(before) {
+        return Err(format!(
+            "Could not change the upstream of '{name}': {error}. Nothing was changed"
+        ));
+    }
+    let value = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map_or("not set".to_owned(), |value| format!("'{value}'"))
+    };
+    Err(format!(
+        "The upstream settings of '{name}' were only partly changed ({error}): branch.{name}.remote is {}, \
+         branch.{name}.merge is {}. Set the upstream again, or remove it",
+        value(&after.config.remote),
+        value(&after.config.merge)
+    ))
 }
 
 #[cfg(test)]

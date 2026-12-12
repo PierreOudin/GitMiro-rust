@@ -69,8 +69,8 @@ invalidate a confirmation; they are protected otherwise: `git switch --no-overwr
 would overwrite one, and leaves the others as they are.
 
 When the fingerprint cannot be made safely, no token is computed (`gm87-v2 unverifiable`): the list still works, and
-every mutation is refused with "The local changes could not be checked (...), so the switch cannot be confirmed
-safely. Nothing was changed". This covers a file that cannot be read (locked by another program on Windows, no read
+every mutation is refused with "The local changes could not be checked (...), so the action cannot be confirmed
+safely. Nothing was changed" (wording generalized by GM-88, which shares the check). This covers a file that cannot be read (locked by another program on Windows, no read
 permission on Unix), a file that vanished between the status and the hash, a path that is not valid here, another
 file type (FIFO, socket), and changed plus untracked files over 256 MiB in total (`MAX_FINGERPRINT_BYTES`: hashing
 them on every list would be slow). A `hash-object` that fails or exceeds the usual Git time limit is refused too.

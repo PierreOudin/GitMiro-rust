@@ -1,10 +1,13 @@
 //! GM-87: branch listing, creation and checkout on throwaway repositories. Every refusal compares HEAD, every ref,
 //! the config, the index (bytes and stages), the object count, every working tree file (ignored ones included) and the
 //! status before and after.
-use super::{Branch, Head, check_new_name, checkout, create, create_tracking, list, read};
+use super::{
+    Branch, Head, UpstreamConfig, check_new_name, checkout, create, create_tracking, delete, list,
+    read, rename, set_upstream, upstream_changed,
+};
 use crate::conflict_blocks::tests::{State, state, with_fault};
 use crate::regression_tests::TempRepo;
-use std::fs;
+use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Debug, PartialEq)]
 struct Everything {
@@ -988,4 +991,771 @@ fn name_check_runs_no_option() {
     let state = read(&repo.path).unwrap();
     assert!(check_new_name(&repo.path, "--normalize", &state).is_err());
     assert!(check_new_name(&repo.path, "feature/équipe", &state).is_ok());
+}
+
+// GM-88: rename, safe delete and upstream. Besides `everything`, successes compare the reflogs and the config outside
+// the branch's own settings, so that only the targeted ref, reflog and settings change.
+
+/// Every reflog, by its path under `.git/logs`.
+fn logs(repo: &TempRepo) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, prefix: &str, logs: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), logs);
+            } else {
+                logs.insert(name, fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    let mut logs = BTreeMap::new();
+    walk(&repo.path.join(".git/logs"), "", &mut logs);
+    logs
+}
+
+fn sorted_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+/// The repository config, without the settings of the branches `names`.
+fn config_except(repo: &TempRepo, names: &[&str]) -> Vec<String> {
+    repo.text(&["config", "--local", "--list"])
+        .lines()
+        .filter(|line| {
+            !names
+                .iter()
+                .any(|name| line.starts_with(&format!("branch.{name}.")))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn setting(repo: &TempRepo, key: &str) -> Option<String> {
+    let output = repo.run(&["config", "--get-all", key]);
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+}
+
+/// Holds `.git/config.lock` as another Git process would: every config write fails, reads still work.
+fn lock_config(repo: &TempRepo) {
+    fs::write(repo.path.join(".git/config.lock"), "").unwrap();
+}
+
+fn unlock_config(repo: &TempRepo) {
+    fs::remove_file(repo.path.join(".git/config.lock")).unwrap();
+}
+
+#[test]
+fn renames_a_branch_keeping_its_commits_reflog_and_upstream() {
+    let repo = with_remote();
+    repo.git(&["branch", "--set-upstream-to=origin/main", "old"]);
+    repo.write("f.txt", "unsaved\n");
+    repo.write("new.txt", "untracked\n");
+    let branches = list(&repo.path).unwrap();
+    let old = local(&branches.local, "old");
+    assert_eq!(
+        old.config,
+        UpstreamConfig {
+            remote: Some("origin".to_owned()),
+            merge: Some("refs/heads/main".to_owned()),
+        }
+    );
+    let (before, mut logs_before) = (everything(&repo), logs(&repo));
+    let others = config_except(&repo, &["old"]);
+    rename(
+        &repo.path,
+        "refs/heads/old",
+        &old.id,
+        "feature/renamed",
+        &branches.token,
+    )
+    .unwrap();
+
+    let after = everything(&repo);
+    assert_eq!((&after.head, &after.state), (&before.head, &before.state));
+    assert_eq!(
+        sorted_lines(&after.refs),
+        sorted_lines(
+            &before
+                .refs
+                .replace("refs/heads/old ", "refs/heads/feature/renamed ")
+        )
+    );
+    assert_eq!(config_except(&repo, &["feature/renamed"]), others);
+    assert_eq!(setting(&repo, "branch.old.remote"), None);
+    assert_eq!(
+        setting(&repo, "branch.feature/renamed.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+    // The reflog moved with the branch, its entries kept; no other reflog changed.
+    let mut logs_after = logs(&repo);
+    let moved = logs_after.remove("refs/heads/feature/renamed").unwrap();
+    let old_log = logs_before.remove("refs/heads/old").unwrap();
+    assert!(moved.starts_with(&old_log) && moved.len() > old_log.len());
+    assert_eq!(logs_after, logs_before);
+    let renamed = list(&repo.path).unwrap();
+    let renamed = local(&renamed.local, "feature/renamed");
+    assert_eq!(renamed.id, old.id);
+    assert_eq!(
+        renamed.upstream.as_ref().unwrap().refname,
+        "refs/remotes/origin/main"
+    );
+}
+
+#[test]
+fn renames_the_current_branch_and_head_follows() {
+    let repo = two_commits();
+    repo.write("f.txt", "unsaved\n");
+    repo.write("staged.txt", "staged\n");
+    repo.git(&["add", "staged.txt"]);
+    repo.write("untracked.txt", "mine\n");
+    let main = id(&repo, "main");
+    let before = everything(&repo);
+    rename(&repo.path, "refs/heads/main", &main, "trunk", &token(&repo)).unwrap();
+    let after = everything(&repo);
+    assert_eq!(after.head, "ref: refs/heads/trunk\n");
+    assert_eq!(
+        after.state, before.state,
+        "index and working tree untouched"
+    );
+    let branches = list(&repo.path).unwrap();
+    assert_eq!(
+        branches.head,
+        Head::Attached {
+            refname: "refs/heads/trunk".to_owned(),
+            name: "trunk".to_owned(),
+            id: main,
+        }
+    );
+    assert!(local(&branches.local, "trunk").current);
+}
+
+#[test]
+fn refuses_unsafe_renames() {
+    let repo = with_remote();
+    repo.git(&["branch", "feature"]);
+    repo.git(&["branch", "team/a"]);
+    repo.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    let token = token(&repo);
+    let (one, two) = (id(&repo, "old"), id(&repo, "main"));
+    let rename_old = |name: &str| rename(&repo.path, "refs/heads/old", &one, name, &token);
+    for (name, expected) in [
+        ("main", "already exists"),
+        ("MAIN", "already exists"),
+        ("Old", "already exists"),
+        ("feature/x", "clashes"),
+        ("team", "clashes"),
+        ("old/sub", "clashes"),
+        ("", "not a valid"),
+        ("with space", "not a valid"),
+        ("-x", "not a valid"),
+        ("@{-1}", "not a valid"),
+        ("a..b", "not a valid"),
+    ] {
+        let error = refused(&repo, || rename_old(name));
+        assert!(error.contains(expected), "{name:?}: {error}");
+    }
+    // Settings left for the new name would merge into the renamed branch.
+    repo.git(&["config", "branch.ghost.remote", "origin"]);
+    let error = refused(&repo, || rename_old("ghost"));
+    assert!(error.contains("left from an earlier branch"), "{error}");
+    for (refname, id, expected) in [
+        ("refs/remotes/origin/main", &one, "Choose a local branch"),
+        ("refs/heads/alias", &two, "pointer"),
+        ("refs/heads/missing", &one, "no longer exists"),
+        ("refs/heads/old", &two, "moved since"),
+    ] {
+        let error = refused(&repo, || rename(&repo.path, refname, id, "x", &token));
+        assert!(error.contains(expected), "{refname}: {error}");
+    }
+    repo.write("new.txt", "new\n");
+    let error = refused(&repo, || rename_old("x"));
+    assert!(
+        error.contains("changed since the branches were shown"),
+        "{error}"
+    );
+}
+
+#[test]
+fn refuses_renaming_or_deleting_a_branch_in_a_linked_worktree() {
+    let repo = two_commits();
+    let linked = crate::test_dirs::TempDir::new("gm88-linked");
+    let linked_path = linked.0.join("wt");
+    repo.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        linked_path.to_str().unwrap(),
+        "old",
+    ]);
+    let token = token(&repo);
+    let old = id(&repo, "old");
+    let error = refused(&repo, || {
+        rename(&repo.path, "refs/heads/old", &old, "renamed", &token)
+    });
+    assert!(error.contains("another worktree"), "{error}");
+    let error = refused(&repo, || delete(&repo.path, "refs/heads/old", &old, &token));
+    assert!(error.contains("another worktree"), "{error}");
+    let linked_head = crate::regression_tests::git_in(&linked_path, &["symbolic-ref", "HEAD"]);
+    assert_eq!(
+        String::from_utf8(linked_head.stdout).unwrap().trim(),
+        "refs/heads/old"
+    );
+    repo.git(&[
+        "worktree",
+        "remove",
+        "--force",
+        linked_path.to_str().unwrap(),
+    ]);
+}
+
+#[test]
+fn reports_a_rename_whose_upstream_settings_could_not_move() {
+    let repo = with_remote();
+    repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+    let main = id(&repo, "main");
+    let token = token(&repo);
+    lock_config(&repo);
+    let error = rename(&repo.path, "refs/heads/main", &main, "trunk", &token).unwrap_err();
+    unlock_config(&repo);
+    assert!(
+        error.contains("only partly renamed")
+            && error.contains("'main' does not exist")
+            && error.contains(&format!("'trunk' is on {main}"))
+            && error.contains("still under 'main'")
+            && error.contains("git config --rename-section branch.main branch.trunk")
+            && !error.contains("Nothing was changed"),
+        "{error}"
+    );
+    assert_eq!(on(&repo), "refs/heads/trunk", "HEAD followed the ref");
+    // The announced recovery completes the rename.
+    repo.git(&["config", "--rename-section", "branch.main", "branch.trunk"]);
+    let branches = list(&repo.path).unwrap();
+    assert_eq!(
+        local(&branches.local, "trunk")
+            .upstream
+            .as_ref()
+            .unwrap()
+            .refname,
+        "refs/remotes/origin/main"
+    );
+}
+
+#[test]
+fn reports_a_rename_whose_outcome_was_lost() {
+    let repo = two_commits();
+    let old = id(&repo, "old");
+    let error = with_fault("rename-output", false, || {
+        rename(&repo.path, "refs/heads/old", &old, "new", &token(&repo))
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains("Renamed 'old' to 'new', but Git reported an error afterwards")
+            && error.contains("injected fault"),
+        "{error}"
+    );
+    assert_eq!(id(&repo, "refs/heads/new"), old);
+}
+
+#[test]
+fn deletes_a_merged_branch_and_nothing_else() {
+    let repo = with_remote();
+    // old is on origin/main, its upstream, and an ancestor of main.
+    repo.git(&["branch", "--set-upstream-to=origin/main", "old"]);
+    repo.write("f.txt", "unsaved\n");
+    let branches = list(&repo.path).unwrap();
+    let old = local(&branches.local, "old");
+    let (before, mut logs_before) = (everything(&repo), logs(&repo));
+    let others = config_except(&repo, &["old"]);
+    delete(&repo.path, "refs/heads/old", &old.id, &branches.token).unwrap();
+    let after = everything(&repo);
+    assert_eq!((&after.head, &after.state), (&before.head, &before.state));
+    let mut refs = sorted_lines(&before.refs);
+    refs.retain(|line| !line.starts_with("refs/heads/old "));
+    assert_eq!(sorted_lines(&after.refs), refs);
+    assert_eq!(config_except(&repo, &[]), others, "its settings removed");
+    // Git removes the branch's own reflog; HEAD's and the others stay.
+    logs_before.remove("refs/heads/old").unwrap();
+    assert_eq!(logs(&repo), logs_before);
+}
+
+#[test]
+fn refuses_deletes_that_could_lose_commits() {
+    let repo = two_commits();
+    // Unmerged: a commit only `side` holds.
+    repo.git(&["switch", "--quiet", "-c", "side"]);
+    repo.commit_file("s.txt", "side\n", "side");
+    // Squash-merged: main got the change, not the commits.
+    repo.git(&["switch", "--quiet", "-c", "feature", "main"]);
+    repo.commit_file("g.txt", "g1\n", "g1");
+    repo.commit_file("g.txt", "g2\n", "g2");
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.git(&["merge", "--quiet", "--squash", "feature"]);
+    repo.git(&["commit", "--quiet", "-m", "squash feature"]);
+    // Also held by a detached HEAD, which does not count (nor does the reflog).
+    repo.git(&["switch", "--quiet", "-c", "tmp"]);
+    repo.commit_file("t.txt", "t\n", "tmp");
+    repo.git(&["switch", "--quiet", "--detach"]);
+    let token = token(&repo);
+    for (name, count) in [("tmp", 1), ("feature", 2), ("side", 1)] {
+        let refname = format!("refs/heads/{name}");
+        let error = refused(&repo, || {
+            delete(&repo.path, &refname, &id(&repo, name), &token)
+        });
+        assert!(
+            error.contains(&format!("holds {count} commit(s)"))
+                && error.contains("only in the reflog"),
+            "{name}: {error}"
+        );
+    }
+    repo.git(&["switch", "--quiet", "main"]);
+    let token = self::token(&repo);
+    let error = refused(&repo, || {
+        delete(&repo.path, "refs/heads/main", &id(&repo, "main"), &token)
+    });
+    assert!(error.contains("current branch"), "{error}");
+}
+
+#[test]
+fn refuses_deletes_of_stale_or_wrong_targets() {
+    let repo = diverged();
+    repo.git(&["branch", "copy", "old"]);
+    let token = token(&repo);
+    let (one, side) = (id(&repo, "old"), id(&repo, "side"));
+    for (refname, id, expected) in [
+        ("refs/tags/v1", &one, "Choose a local branch"),
+        ("old", &one, "Choose a local branch"),
+        ("refs/heads/old", &side, "moved since"),
+        ("refs/heads/missing", &one, "no longer exists"),
+    ] {
+        let error = refused(&repo, || delete(&repo.path, refname, id, &token));
+        assert!(error.contains(expected), "{refname}: {error}");
+    }
+    // Deleted since it was shown (refs alone do not change the token).
+    repo.git(&["update-ref", "-d", "refs/heads/copy"]);
+    let error = refused(&repo, || {
+        delete(&repo.path, "refs/heads/copy", &one, &token)
+    });
+    assert!(error.contains("no longer exists"), "{error}");
+    repo.write("new.txt", "new\n");
+    let error = refused(&repo, || delete(&repo.path, "refs/heads/old", &one, &token));
+    assert!(
+        error.contains("changed since the branches were shown"),
+        "{error}"
+    );
+    fs::remove_file(repo.path.join("new.txt")).unwrap();
+    assert!(!repo.run(&["merge", "side"]).status.success());
+    let token = self::token(&repo);
+    let error = refused(&repo, || delete(&repo.path, "refs/heads/old", &one, &token));
+    assert!(error.contains("A merge is in progress"), "{error}");
+}
+
+#[test]
+fn deletes_a_squash_merged_branch_whose_commits_a_remote_tracking_branch_keeps() {
+    let repo = with_remote();
+    repo.git(&["switch", "--quiet", "-c", "topic"]);
+    repo.commit_file("g.txt", "g\n", "g");
+    repo.git(&[
+        "update-ref",
+        "refs/remotes/origin/topic",
+        &id(&repo, "topic"),
+    ]);
+    repo.git(&["branch", "--set-upstream-to=origin/topic"]);
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.git(&["merge", "--quiet", "--squash", "topic"]);
+    repo.git(&["commit", "--quiet", "-m", "squash topic"]);
+    let topic = id(&repo, "topic");
+    delete(&repo.path, "refs/heads/topic", &topic, &token(&repo)).unwrap();
+    assert_eq!(id(&repo, "refs/remotes/origin/topic"), topic);
+    assert_eq!(setting(&repo, "branch.topic.merge"), None);
+}
+
+#[test]
+fn deletes_a_gone_branch_only_when_its_commits_are_kept() {
+    let repo = with_remote();
+    let one = id(&repo, "old");
+    repo.git(&["update-ref", "refs/remotes/origin/merged", &one]);
+    repo.git(&["branch", "--track", "gone-merged", "origin/merged"]);
+    repo.git(&["switch", "--quiet", "-c", "gone-unique"]);
+    repo.commit_file("u.txt", "u\n", "unique");
+    repo.git(&[
+        "update-ref",
+        "refs/remotes/origin/unique",
+        &id(&repo, "HEAD"),
+    ]);
+    repo.git(&["branch", "--set-upstream-to=origin/unique"]);
+    repo.git(&["switch", "--quiet", "main"]);
+    // Deleted on the remote and pruned.
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/merged"]);
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/unique"]);
+    let branches = list(&repo.path).unwrap();
+    for name in ["gone-merged", "gone-unique"] {
+        assert!(local(&branches.local, name).upstream.as_ref().unwrap().gone);
+    }
+    let unique = local(&branches.local, "gone-unique").id.clone();
+    let error = refused(&repo, || {
+        delete(
+            &repo.path,
+            "refs/heads/gone-unique",
+            &unique,
+            &branches.token,
+        )
+    });
+    assert!(error.contains("holds 1 commit(s)"), "{error}");
+    delete(&repo.path, "refs/heads/gone-merged", &one, &branches.token).unwrap();
+    assert_eq!(setting(&repo, "branch.gone-merged.remote"), None);
+}
+
+#[test]
+fn reports_gits_own_refusal_with_nothing_changed() {
+    // Another branch keeps side's commit, but side is not merged into HEAD (Git's check without an upstream).
+    let repo = diverged();
+    repo.git(&["branch", "copy", "side"]);
+    let side = id(&repo, "side");
+    let token = token(&repo);
+    let error = refused(&repo, || {
+        delete(&repo.path, "refs/heads/side", &side, &token)
+    });
+    assert!(
+        error.contains("Could not delete 'side'")
+            && error.contains("not fully merged")
+            && error.contains("Nothing was changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn reports_upstream_settings_left_after_a_delete() {
+    let repo = with_remote();
+    repo.git(&["branch", "--set-upstream-to=origin/main", "old"]);
+    let one = id(&repo, "old");
+    let token = token(&repo);
+    lock_config(&repo);
+    let error = delete(&repo.path, "refs/heads/old", &one, &token).unwrap_err();
+    unlock_config(&repo);
+    assert!(
+        error.contains(&format!("Deleted 'old' (it was on {one})"))
+            && error.contains("upstream settings remain")
+            && error.contains("git config --remove-section branch.old"),
+        "{error}"
+    );
+    assert!(
+        !repo
+            .run(&["rev-parse", "--verify", "--quiet", "refs/heads/old"])
+            .status
+            .success()
+    );
+    repo.git(&["config", "--remove-section", "branch.old"]);
+    assert_eq!(setting(&repo, "branch.old.remote"), None);
+}
+
+#[test]
+fn reports_a_delete_whose_outcome_was_lost_or_unreadable() {
+    let repo = two_commits();
+    let one = id(&repo, "old");
+    repo.git(&["branch", "copy", "old"]);
+    let error = with_fault("delete-output", false, || {
+        delete(&repo.path, "refs/heads/old", &one, &token(&repo))
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains(&format!(
+            "Deleted 'old' (it was on {one}), but Git reported an error afterwards"
+        )),
+        "{error}"
+    );
+    let error = with_fault("read-after", false, || {
+        delete(&repo.path, "refs/heads/copy", &one, &token(&repo))
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains("Could not tell whether 'copy' was deleted")
+            && !error.contains("Nothing was changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn sets_replaces_and_removes_an_upstream() {
+    let repo = with_remote();
+    repo.write("f.txt", "unsaved\n");
+    let two = id(&repo, "main");
+    let others = config_except(&repo, &["old"]);
+    let before = everything(&repo);
+    let unchanged = || {
+        let after = everything(&repo);
+        assert_eq!(
+            (&after.head, &after.refs, &after.state),
+            (&before.head, &before.refs, &before.state)
+        );
+        assert_eq!(config_except(&repo, &["old"]), others);
+    };
+    let change = |upstream: Option<(&str, &str)>| {
+        let branches = list(&repo.path).unwrap();
+        let old = local(&branches.local, "old");
+        set_upstream(
+            &repo.path,
+            "refs/heads/old",
+            &old.id,
+            &old.config,
+            old.upstream.as_ref().map(|shown| shown.refname.as_str()),
+            upstream,
+            &branches.token,
+        )
+    };
+    change(Some(("refs/remotes/origin/feature/x", &two))).unwrap();
+    unchanged();
+    assert_eq!(
+        setting(&repo, "branch.old.remote").as_deref(),
+        Some("origin")
+    );
+    assert_eq!(
+        setting(&repo, "branch.old.merge").as_deref(),
+        Some("refs/heads/feature/x")
+    );
+    // Replaced by a local branch.
+    change(Some(("refs/heads/main", &two))).unwrap();
+    unchanged();
+    assert_eq!(setting(&repo, "branch.old.remote").as_deref(), Some("."));
+    assert_eq!(
+        setting(&repo, "branch.old.merge").as_deref(),
+        Some("refs/heads/main")
+    );
+    let branches = list(&repo.path).unwrap();
+    let upstream = local(&branches.local, "old").upstream.as_ref().unwrap();
+    assert_eq!(
+        (upstream.refname.as_str(), upstream.behind),
+        ("refs/heads/main", Some(1))
+    );
+    change(None).unwrap();
+    unchanged();
+    assert_eq!(setting(&repo, "branch.old.remote"), None);
+    assert_eq!(setting(&repo, "branch.old.merge"), None);
+    assert!(
+        local(&list(&repo.path).unwrap().local, "old")
+            .upstream
+            .is_none()
+    );
+}
+
+#[test]
+fn refuses_unsafe_upstream_changes() {
+    let repo = with_remote();
+    repo.git(&["branch", "--set-upstream-to=origin/main", "old"]);
+    let branches = list(&repo.path).unwrap();
+    let token = branches.token.clone();
+    let (one, two) = (id(&repo, "old"), id(&repo, "main"));
+    let shown = local(&branches.local, "old").config.clone();
+    // As the page sends it for `old` (shown tracking origin/main).
+    let set_old = |config: &UpstreamConfig, upstream: Option<(&str, &str)>| {
+        set_upstream(
+            &repo.path,
+            "refs/heads/old",
+            &one,
+            config,
+            Some("refs/remotes/origin/main"),
+            upstream,
+            &token,
+        )
+    };
+    for (target, id, expected) in [
+        ("refs/remotes/origin/HEAD", &one, "Choose a remote-tracking"),
+        ("refs/tags/v1", &one, "Choose a remote-tracking"),
+        ("origin/main", &one, "Choose a remote-tracking"),
+        ("refs/heads/old", &one, "Choose a remote-tracking"),
+        ("refs/heads/missing", &one, "no longer exists"),
+        ("refs/remotes/origin/feature/x", &one, "moved since"),
+    ] {
+        let error = refused(&repo, || set_old(&shown, Some((target, id))));
+        assert!(error.contains(expected), "{target}: {error}");
+    }
+    let none = UpstreamConfig::default();
+    let error = refused(&repo, || {
+        set_upstream(
+            &repo.path,
+            "refs/heads/nope",
+            &one,
+            &none,
+            None,
+            Some(("refs/heads/main", &two)),
+            &token,
+        )
+    });
+    assert!(error.contains("no longer exists"), "{error}");
+    // Shown without an upstream.
+    let error = refused(&repo, || {
+        set_upstream(
+            &repo.path,
+            "refs/heads/old",
+            &one,
+            &none,
+            None,
+            None,
+            &token,
+        )
+    });
+    assert!(error.contains("changed since it was shown"), "{error}");
+    // Changed by another program since it was shown: the merge setting, then only the remote's mapping.
+    repo.git(&["config", "branch.old.merge", "refs/heads/feature/x"]);
+    let error = refused(&repo, || set_old(&shown, None));
+    assert!(error.contains("changed since it was shown"), "{error}");
+    repo.git(&["config", "branch.old.merge", "refs/heads/main"]);
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/mirror/*",
+    ]);
+    assert_eq!(local(&list(&repo.path).unwrap().local, "old").config, shown);
+    let error = refused(&repo, || set_old(&shown, None));
+    assert!(error.contains("changed since it was shown"), "{error}");
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    // Nothing to remove.
+    let error = refused(&repo, || {
+        set_upstream(
+            &repo.path,
+            "refs/heads/main",
+            &two,
+            &none,
+            None,
+            None,
+            &token,
+        )
+    });
+    assert!(error.contains("has no upstream"), "{error}");
+    repo.write("new.txt", "new\n");
+    let error = refused(&repo, || set_old(&shown, None));
+    assert!(
+        error.contains("changed since the branches were shown"),
+        "{error}"
+    );
+}
+
+#[test]
+fn removes_a_gone_or_unmapped_upstream() {
+    let repo = with_remote();
+    let one = id(&repo, "old");
+    repo.git(&["update-ref", "refs/remotes/origin/tmp", &one]);
+    repo.git(&["branch", "--track", "tracked", "origin/tmp"]);
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/tmp"]);
+    // Settings Git cannot map to a ref (no remote `nowhere`): no upstream, but shown.
+    repo.git(&["config", "branch.old.remote", "nowhere"]);
+    repo.git(&["config", "branch.old.merge", "refs/heads/x"]);
+    let others = config_except(&repo, &["old", "tracked"]);
+    let branches = list(&repo.path).unwrap();
+    let tracked = local(&branches.local, "tracked");
+    assert!(tracked.upstream.as_ref().unwrap().gone);
+    let old = local(&branches.local, "old");
+    assert!(old.upstream.is_none());
+    assert_eq!(old.config.remote.as_deref(), Some("nowhere"));
+    for branch in [tracked, old] {
+        set_upstream(
+            &repo.path,
+            &branch.refname,
+            &one,
+            &branch.config,
+            branch.upstream.as_ref().map(|shown| shown.refname.as_str()),
+            None,
+            &branches.token,
+        )
+        .unwrap();
+    }
+    assert_eq!(config_except(&repo, &[]), others);
+}
+
+#[test]
+fn reports_gits_refusal_to_set_an_upstream_with_nothing_changed() {
+    let repo = with_remote();
+    let one = id(&repo, "old");
+    // A remote-tracking ref of no configured remote.
+    repo.git(&["update-ref", "refs/remotes/stale/x", &one]);
+    let token = token(&repo);
+    let none = UpstreamConfig::default();
+    let set = |target: &str| {
+        set_upstream(
+            &repo.path,
+            "refs/heads/old",
+            &one,
+            &none,
+            None,
+            Some((target, &one)),
+            &token,
+        )
+    };
+    let error = refused(&repo, || set("refs/remotes/stale/x"));
+    assert!(
+        error.contains("Could not change the upstream of 'old'")
+            && error.contains("Nothing was changed"),
+        "{error}"
+    );
+    lock_config(&repo);
+    let error = refused(&repo, || set("refs/remotes/origin/main"));
+    unlock_config(&repo);
+    assert!(
+        error.contains("Could not change the upstream of 'old'")
+            && error.contains("Nothing was changed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn reports_an_upstream_change_whose_outcome_was_lost() {
+    let repo = with_remote();
+    let one = id(&repo, "old");
+    let error = with_fault("upstream-output", false, || {
+        set_upstream(
+            &repo.path,
+            "refs/heads/old",
+            &one,
+            &UpstreamConfig::default(),
+            None,
+            Some(("refs/remotes/origin/main", &one)),
+            &token(&repo),
+        )
+    })
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        error.contains("was set to 'origin/main', but Git reported an error afterwards"),
+        "{error}"
+    );
+    assert_eq!(
+        setting(&repo, "branch.old.remote").as_deref(),
+        Some("origin")
+    );
+}
+
+#[test]
+fn reports_a_partly_changed_upstream() {
+    // Git writes the remote, then the merge setting: a failure in between leaves only the first.
+    let repo = with_remote();
+    let before = read(&repo.path).unwrap();
+    let old = local(&before.branches.local, "old");
+    repo.git(&["config", "branch.old.remote", "origin"]);
+    let now = read(&repo.path).unwrap();
+    let error = upstream_changed(
+        &before,
+        &now,
+        old,
+        Some("refs/remotes/origin/main"),
+        Some("injected".to_owned()),
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("only partly changed (injected)")
+            && error.contains("branch.old.remote is 'origin'")
+            && error.contains("branch.old.merge is not set"),
+        "{error}"
+    );
 }
