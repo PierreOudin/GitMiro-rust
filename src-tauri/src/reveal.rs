@@ -4,7 +4,8 @@
 //! The page only sends Git path bytes. They are resolved inside the repository root without following any link:
 //! every component must be a plain name, and every existing parent must be a real directory (a symbolic link or a
 //! junction ends the walk). The item itself may be a link: it is selected in its parent, never entered. A missing
-//! item opens its closest existing folder inside the repository. Nothing here runs Git or writes anything.
+//! item opens its closest existing folder inside the repository; any other disk error (access denied) is reported and
+//! starts nothing. Nothing here runs Git or writes anything.
 
 use serde::Serialize;
 use std::{
@@ -33,7 +34,17 @@ pub(crate) fn reveal(
     path_bytes: &[u8],
     launch: impl Fn(&mut Command) -> io::Result<bool>,
 ) -> Result<Revealed, String> {
-    let (folder, item) = resolve(root, path_bytes)?;
+    show(root, path_bytes, |path| fs::symlink_metadata(path), launch)
+}
+
+/// `reveal` with the link metadata lookup injected, so tests can make it fail like the OS does.
+fn show(
+    root: &Path,
+    path_bytes: &[u8],
+    lookup: impl Fn(&Path) -> io::Result<fs::Metadata>,
+    launch: impl Fn(&mut Command) -> io::Result<bool>,
+) -> Result<Revealed, String> {
+    let (folder, item) = resolve(root, path_bytes, lookup)?;
     let outcome = match item {
         Ok(item) if launch(&mut select_command(&item)).unwrap_or(false) => {
             return Ok(Revealed::Selected);
@@ -53,8 +64,13 @@ pub(crate) fn reveal(
 }
 
 /// The closest existing real directory on the way to `path_bytes`, and the item itself when the walk reaches it, else
-/// why it stopped: `Missing` (nothing there) or `FolderOnly` (a link, junction or file, never entered).
-fn resolve(root: &Path, path_bytes: &[u8]) -> Result<(PathBuf, Result<PathBuf, Revealed>), String> {
+/// why it stopped: `Missing` (nothing there) or `FolderOnly` (a link, junction or file, never entered). Any other
+/// lookup error (access denied, I/O) is an error: reporting the item as deleted would be wrong.
+fn resolve(
+    root: &Path,
+    path_bytes: &[u8],
+    lookup: impl Fn(&Path) -> io::Result<fs::Metadata>,
+) -> Result<(PathBuf, Result<PathBuf, Revealed>), String> {
     crate::check_git_path(path_bytes)?;
     // An untracked nested repository is listed as `nested/`.
     let path_bytes = path_bytes.strip_suffix(b"/").unwrap_or(path_bytes);
@@ -65,8 +81,13 @@ fn resolve(root: &Path, path_bytes: &[u8]) -> Result<(PathBuf, Result<PathBuf, R
     let mut folder = root.to_path_buf();
     for (index, name) in names.iter().enumerate() {
         let candidate = folder.join(name);
-        let Ok(metadata) = fs::symlink_metadata(&candidate) else {
-            return Ok((folder, Err(Revealed::Missing)));
+        let metadata = match lookup(&candidate) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((folder, Err(Revealed::Missing)));
+            }
+            // The kind only ("permission denied"): no path or OS message reaches the page.
+            Err(error) => return Err(format!("Could not read the path on disk: {}", error.kind())),
         };
         if index + 1 == names.len() {
             return Ok((folder, Ok(candidate)));
@@ -221,7 +242,7 @@ fn file_uri(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Revealed, launch, open_command, reveal, select_command};
+    use super::{Revealed, launch, open_command, select_command, show};
     use crate::regression_tests::TempRepo;
     use crate::test_dirs::TempDir;
     use std::{
@@ -232,14 +253,23 @@ mod tests {
         process::Command,
     };
 
-    /// The argument lists of the commands `reveal` started, each launch answering `answer`.
+    /// `symlink_metadata`, except that an item named `denied` or `unreadable` fails like the OS would.
+    fn lookup(path: &Path) -> io::Result<fs::Metadata> {
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some("denied") => Err(io::ErrorKind::PermissionDenied.into()),
+            Some("unreadable") => Err(io::Error::other(r"I/O error reading C:\secret\unreadable")),
+            _ => fs::symlink_metadata(path),
+        }
+    }
+
+    /// The argument lists of the commands `reveal` started (through `lookup`), each launch answering `answer`.
     fn run(
         root: &Path,
         path: &[u8],
         answer: impl Fn(usize) -> io::Result<bool>,
     ) -> (Result<Revealed, String>, Vec<Vec<OsString>>) {
         let started = RefCell::new(Vec::new());
-        let result = reveal(root, path, |command: &mut Command| {
+        let result = show(root, path, lookup, |command: &mut Command| {
             let mut started = started.borrow_mut();
             started.push(args(command));
             answer(started.len() - 1)
@@ -490,6 +520,32 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_item_is_an_error_not_a_deleted_file() {
+        let repo = repo_with(&["denied/file.txt", "a/b.txt"]);
+        for (path, kind) in [
+            (&b"denied"[..], "permission denied"),
+            (b"denied/file.txt", "permission denied"),
+            (b"a/denied", "permission denied"),
+            (b"unreadable", "other error"),
+            (b"a/unreadable/gone.txt", "other error"),
+        ] {
+            let (result, started) = run(&repo.path, path, |_| Ok(true));
+            assert_eq!(
+                result,
+                Err(format!("Could not read the path on disk: {kind}")),
+                "{:?}",
+                String::from_utf8_lossy(path)
+            );
+            assert!(started.is_empty(), "{:?}", String::from_utf8_lossy(path));
+        }
+        // Only a path that is really not there is `Missing`, and its folder still opens.
+        assert_eq!(
+            shown(&repo, b"a/gone.txt"),
+            (Revealed::Missing, opens(&repo.path.join("a")))
+        );
+    }
+
+    #[test]
     fn falls_back_to_the_folder_then_reports_a_missing_file_manager() {
         let repo = repo_with(&["a/b.txt"]);
         let item = repo.path.join("a").join("b.txt");
@@ -549,7 +605,13 @@ mod tests {
             )
         };
         let before = snapshot();
-        for path in [&b"tracked.txt"[..], b"new.txt", b"gone.txt", b"../x"] {
+        for path in [
+            &b"tracked.txt"[..],
+            b"new.txt",
+            b"gone.txt",
+            b"../x",
+            b"denied",
+        ] {
             let _ = run(&repo.path, path, |_| Ok(true));
         }
         assert_eq!(snapshot(), before);

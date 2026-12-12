@@ -31,6 +31,10 @@ Task GM-78 (US5.1 / GM-38). Ports the Kotlin "Show in file explorer" action (GM-
 4. If the last component exists, it is the item (even when it is itself a link: it is selected in its parent, which
    is a real directory inside the repository). Otherwise the deepest real directory reached is opened: the closest
    existing parent, never above the root.
+5. Only `NotFound` from `symlink_metadata` means "missing". Any other error (`PermissionDenied`, I/O) stops the reveal
+   with "Could not read the path on disk: `<kind>`" (for example `permission denied`), and no file manager starts. Only
+   the error kind reaches the page: no path, no OS message. An unreadable item is never reported as deleted, and
+   nothing is opened in its place (GM-78 validation decision).
 
 So a path can only reach the root or below it through real directories. Revealing a link to a folder outside the
 repository selects the link; a path through it (`link/secret.txt`) opens the root (`folderOnly`).
@@ -46,7 +50,8 @@ repository selects the link; a path through it (`link/secret.txt`) opens the roo
 - Windows: the argument is passed with `raw_arg`, always quoted, `/` turned into `\` (Git reports the root as
   `C:/...`, which Explorer rejects). Explorer splits an unquoted argument at commas; quoting keeps one path. A path
   cannot contain `"` on Windows. A drive root gets a trailing `.` (`"C:\."`) so the closing quote is not escaped.
-  Explorer is a GUI program: no console window, no `CREATE_NO_WINDOW` needed.
+  Explorer is a GUI program (PE subsystem 2, Windows GUI, read from `C:\Windows\explorer.exe`), so no console window
+  is expected and `CREATE_NO_WINDOW` is not needed. This is a deduction, not checked by watching the screen.
 - Linux: the file URI percent-encodes every byte except `A-Z a-z 0-9 - . _ ~ /`. `dbus-send` splits `array:string:`
   items at commas (the Kotlin `ponytail:` defect); an encoded comma is `%2C`, so the item stays whole, and non-UTF-8
   names survive. `ShowItems` is implemented by Nautilus, Dolphin, Nemo, Caja, Thunar and others. `dbus-send` was
@@ -63,6 +68,7 @@ repository selects the link; a path through it (`link/secret.txt`) opens the roo
 | Item exists, selection started | `selected` | "Showing `<path>` in the file explorer" |
 | Item missing (deleted, renamed away, parent gone) | `missing`, closest existing folder opened | "`<path>` is not on disk; opened its closest existing folder" |
 | Item exists, selection failed or its program is missing; or a link, junction or file is on the way | `folderOnly`, closest real folder opened | "Opened the closest folder of `<path>`; it could not be selected" |
+| Item or a folder on the way cannot be read (access denied, I/O error) | error, nothing started | "Could not show `<path>` in the file explorer: Could not read the path on disk: permission denied" with `role="alert"` |
 | Folder cannot be opened either | error | "Could not show `<path>` in the file explorer: Could not start the file manager (`<program>`): ..." with `role="alert"` |
 | Refused path | error | "Path is outside the repository" or "Git path cannot be represented on Windows" |
 
@@ -103,6 +109,11 @@ Directories (a submodule, an untracked nested repository) are selected in their 
   manager selects a symbolic link itself or its target is up to them. Without a `FileManager1` service and without
   `xdg-open` (a bare WSL), the action shows the "Could not start the file manager (xdg-open)" error.
 - macOS was not compiled locally (no Mac in this task); the CI macOS job builds it.
+- The walk reads the disk component by component: if the folder tree changes during a reveal (a folder replaced by a
+  link between two reads), the outcome can describe a state that no longer exists. Each read is `symlink_metadata`, so
+  the walk itself never follows a link; what Explorer does with the path it is then given is up to Explorer.
+- Linux and macOS: `PermissionDenied` handling is covered only by the injected-error unit test; no real denied folder
+  was tried there.
 
 ## Tests run
 
@@ -138,9 +149,9 @@ through `Shell.Application` COM: folder and selected items):
 - No regression: Diff, Stage and Unstage of `README.md` by keyboard, conflict view and "Keep current" (resolved and
   staged) work as before.
 - `.git/index` byte-identical and `git --no-optional-locks status --porcelain=v2 -z` identical before and after all
-  reveals; no console window seen.
-- Not tested for real: Finder (no Mac), a Linux desktop file manager (WSL has no `FileManager1` nor `xdg-open`), access
-  denied on a folder, a repository at a drive root.
+  reveals. No console window is expected (Explorer is a GUI program), but this was not checked by watching the screen.
+- Not tested for real at that point: Finder (no Mac), a Linux desktop file manager (WSL has no `FileManager1` nor
+  `xdg-open`), access denied on a folder, a repository at a drive root (the last two: see below).
 
 ### GM-78 code review follow-ups (`73c29d82` and after)
 
@@ -152,3 +163,40 @@ through `Shell.Application` COM: folder and selected items):
   gone after the next successful reveal; a reveal clicked during a stage leaves "Staged README.md" in the status line;
   the folder icon button is reached by Tab after Diff, has the same 19 px height as the other actions, and selects
   `README.md` in Explorer.
+
+### Access errors are not "missing" (GM-78 validation decision)
+
+`resolve` used to treat every `symlink_metadata` error as `missing`, so an unreadable file was announced as deleted
+and its folder opened. Now only `NotFound` is `missing`. Other errors are reported, and nothing starts.
+
+- Rust: `reveal` calls `show(root, path, lookup, launch)` with `lookup` = `fs::symlink_metadata`. The tests inject a
+  `lookup` that fails with `PermissionDenied` or another I/O error for one name, so the case is deterministic on every
+  OS. New test `an_unreadable_item_is_an_error_not_a_deleted_file`: the denied item, a denied parent folder, a denied
+  last component, and another I/O error (whose message contains a path that must not leak) each return "Could not read
+  the path on disk: `<kind>`" and start nothing. A path that is really missing is still `missing` and opens its
+  folder. `never_changes_the_index_the_worktree_or_git_files` also reveals a denied item. 12 `reveal` tests pass on
+  Windows and on Linux (WSL2 Ubuntu).
+- Real Windows check of the OS behavior: with a deny-all ACE (`icacls <dir> /deny <user>:(OI)(CI)F`), `symlink_metadata`
+  on a file inside the folder fails with `PermissionDenied` (`Access is denied. (os error 5)`), while a missing name in
+  the same folder still gives `NotFound`. A deny ACE on the file alone (folder still listable) does not fail: Windows
+  grants attribute reads through the parent folder.
+- Real app (release `gitmiro.exe`, WebView2 over CDP with real Enter and Tab keys, Explorer windows read through
+  `Shell.Application`), temporary repository with `README.md` and `locked/inner.txt` modified, `to-delete.txt` deleted:
+
+| Action | Explorer | Status line / alert |
+|---|---|---|
+| Deny ACE on `locked`, then Show `locked/inner.txt` (listed as modified) | no window opened | alert "Could not show locked/inner.txt in the file explorer: Could not read the path on disk: permission denied", status line cleared, focus kept on the button |
+| After a status reload Git for Windows lists `locked/inner.txt` as deleted (`D`, "could not open directory 'locked/'"); Show it | no window opened | same alert (the previous code would have answered "not on disk" and opened the root; not re-run) |
+| Show `README.md` | root, `README.md` selected | "Showing README.md in the file explorer"; the alert is gone |
+| Show `to-delete.txt` | root opened, nothing selected | "to-delete.txt is not on disk; opened its closest existing folder" |
+| Diff header "Show in file explorer" on `README.md` | root, `README.md` selected | Showing ...; diff still shown, focus kept in it |
+
+- Repository at a drive root: a temporary `subst R: <scratch folder>` drive whose root is the repository (`R:/`),
+  removed after the test. `README.md` and `locked/inner.txt` were selected, and `to-delete.txt` opened the root
+  (the code passes `explorer.exe "R:\."`; the folder seen in Explorer was the root). This is a virtual drive, not a
+  physical volume root such as `C:\`.
+- No regression: Diff of `README.md`, Tab order Diff, Show, Stage, Stage and Unstage of `README.md` by keyboard.
+  `.git/index` byte-identical, `git --no-optional-locks status --porcelain=v2 -z` and the `.git` listing identical
+  before and after three reveals (denied, existing, deleted).
+- Windows checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` 89/89, `npm test` 16/16,
+  `npm run build`. Linux (WSL2 Ubuntu): `cargo clippy --all-targets -- -D warnings`, `cargo test reveal` 12/12.
