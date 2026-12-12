@@ -9,6 +9,6 @@ export function revealMessage(path: string, revealed: Revealed) {
     case "missing":
       return `${path} is not on disk; opened its closest existing folder`;
     case "folderOnly":
-      return `Opened the folder of ${path}; the file explorer could not select it`;
+      return `Opened the closest folder of ${path}; it could not be selected`;
   }
 }

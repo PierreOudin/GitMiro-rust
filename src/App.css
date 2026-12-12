@@ -703,20 +703,29 @@
 
 .status-pane li {
   display: flex;
+  flex-wrap: wrap; /* in a narrow column the actions go under the path instead of hiding it */
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
   padding: 5px 0;
   border-top: 1px solid var(--border);
 }
 
 .status-pane code {
+  flex: 1 1 80px;
   min-width: 0;
   overflow: hidden;
   color: var(--ink);
   font: 11px "Geist Mono", monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.status-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .status-action {

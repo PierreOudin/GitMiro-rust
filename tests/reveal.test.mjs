@@ -7,6 +7,6 @@ test("each outcome gets its own status message", () => {
   assert.equal(revealMessage("gone.txt", "missing"), "gone.txt is not on disk; opened its closest existing folder");
   assert.equal(
     revealMessage("a.txt", "folderOnly"),
-    "Opened the folder of a.txt; the file explorer could not select it",
+    "Opened the closest folder of a.txt; it could not be selected",
   );
 });

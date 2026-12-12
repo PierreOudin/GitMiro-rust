@@ -22,25 +22,25 @@ Task GM-78 (US5.1 / GM-38). Ports the Kotlin "Show in file explorer" action (GM-
 1. One trailing `/` is dropped (an untracked nested repository is listed as `nested/`).
 2. The bytes are split at `/`; each component must be a plain name. Refused: empty components (absolute path
    `/etc/x`, `a//b`), `.`, `..`. On Windows also: `\`, `:` (drive `C:`, stream `a:s`), `<>"|?*` and control
-   characters, a trailing dot or space, device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or
-   without extension), and non-UTF-8 bytes ("Git path cannot be represented on Windows"). On Unix the bytes are used as
+   characters, a trailing dot or space, device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`,
+   `LPT1`-`LPT9` and the superscript `COM¹`-`COM³`, `LPT¹`-`LPT³`, with or without extension), and non-UTF-8 bytes ("Git path cannot be represented on Windows"). On Unix the bytes are used as
    they are (`OsStr` from bytes, no UTF-8 requirement). All components are checked before the disk is read.
 3. The components are walked from the root with `symlink_metadata` (never follows a link). Every existing parent must
    be a real directory; a symbolic link, a junction (Rust reports Windows name-surrogate reparse points as links, so
-   `is_dir()` is false), or a file ends the walk.
+   `is_dir()` is false), or a file ends the walk; the item is then reported as `folderOnly`, not as missing.
 4. If the last component exists, it is the item (even when it is itself a link: it is selected in its parent, which
    is a real directory inside the repository). Otherwise the deepest real directory reached is opened: the closest
    existing parent, never above the root.
 
 So a path can only reach the root or below it through real directories. Revealing a link to a folder outside the
-repository selects the link; a path through it (`link/secret.txt`) opens the root.
+repository selects the link; a path through it (`link/secret.txt`) opens the root (`folderOnly`).
 
 ## Commands per OS (no shell)
 
 | OS | Select the item | Open a folder (missing item or fallback) | Success |
 |---|---|---|---|
 | Windows | `explorer.exe /select,"<path>"` | `explorer.exe "<path>"` | started = success (Explorer returns non-zero even on success); never waited |
-| macOS | `/usr/bin/open -R <path>` | `/usr/bin/open <path>` | exit status within 5 s |
+| macOS | `/usr/bin/open -R <path>` | `/usr/bin/open -R <folder>` (shows it selected in its parent) | exit status within 5 s |
 | Linux | `dbus-send --session --print-reply --reply-timeout=4000 --dest=org.freedesktop.FileManager1 --type=method_call /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:<file URI> string:` | `xdg-open <path>` | exit status within 5 s |
 
 - Windows: the argument is passed with `raw_arg`, always quoted, `/` turned into `\` (Git reports the root as
@@ -51,6 +51,9 @@ repository selects the link; a path through it (`link/secret.txt`) opens the roo
   items at commas (the Kotlin `ponytail:` defect); an encoded comma is `%2C`, so the item stays whole, and non-UTF-8
   names survive. `ShowItems` is implemented by Nautilus, Dolphin, Nemo, Caja, Thunar and others. `dbus-send` was
   checked to exit with 1 when no `FileManager1` service exists (WSL Ubuntu, `ServiceUnknown`).
+- macOS: folders are revealed with `-R` too, because `open <folder>` launches a package folder (`.app`, `.xcodeproj`,
+  `.xcworkspace`) instead of showing it (GM-78 code review). The closest folder is therefore shown selected in its
+  parent rather than opened.
 - Unix: a command still running after 5 s counts as started and is reaped by a background thread (`ponytail:`).
 
 ## Outcomes and fallbacks
@@ -59,7 +62,7 @@ repository selects the link; a path through it (`link/secret.txt`) opens the roo
 |---|---|---|
 | Item exists, selection started | `selected` | "Showing `<path>` in the file explorer" |
 | Item missing (deleted, renamed away, parent gone) | `missing`, closest existing folder opened | "`<path>` is not on disk; opened its closest existing folder" |
-| Item exists, selection failed or its program is missing | `folderOnly`, parent folder opened | "Opened the folder of `<path>`; the file explorer could not select it" |
+| Item exists, selection failed or its program is missing; or a link, junction or file is on the way | `folderOnly`, closest real folder opened | "Opened the closest folder of `<path>`; it could not be selected" |
 | Folder cannot be opened either | error | "Could not show `<path>` in the file explorer: Could not start the file manager (`<program>`): ..." with `role="alert"` |
 | Refused path | error | "Path is outside the repository" or "Git path cannot be represented on Windows" |
 
@@ -69,12 +72,15 @@ Directories (a submodule, an untracked nested repository) are selected in their 
 
 - Each row of the staged and unstaged lists (including conflicts and deleted files) has a `Show` button between
   `Diff` and `Stage`/`Unstage`; accessible name "Show `<path>` in file explorer" (starts with the visible text), tooltip
-  "Show in file explorer".
+  "Show in file explorer". The row wraps: when the path would get less than 80 px (narrow column, "Stage
+  resolution"), the actions go to a second line, right-aligned, instead of hiding the path.
 - The diff header has a "Show in file explorer" button. The title block now takes the free space
   (`margin-right: auto`), which replaces the `.file-diff-other` rule.
 - The action is read-only: it is never disabled by a stage or commit in progress, does not reload the status, and the
-  focus stays on the button. The outcome goes to the polite status line; errors go to the status column error
-  (`role="alert"`), which the next action clears.
+  focus stays on the button. The outcome goes to the polite status line, unless a stage or commit is running (its
+  message stays). Errors have their own alert (`role="alert"`) under the status error, cleared by the next reveal or
+  by opening a repository; a stage error is never cleared by a reveal. A result that arrives after another
+  repository was opened is dropped.
 - No commit-files view exists yet, so the Kotlin "history files" entry point has no equivalent here.
 
 ## Differences from Kotlin

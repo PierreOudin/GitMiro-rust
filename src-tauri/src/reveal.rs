@@ -22,7 +22,8 @@ pub(crate) enum Revealed {
     Selected,
     /// The item is not on disk: its closest existing folder in the repository was opened.
     Missing,
-    /// The item exists but the file manager could not select it: its folder was opened.
+    /// The item could not be selected (the file manager failed, or a link, junction or file is on the way): its
+    /// closest folder was opened.
     FolderOnly,
 }
 
@@ -34,11 +35,11 @@ pub(crate) fn reveal(
 ) -> Result<Revealed, String> {
     let (folder, item) = resolve(root, path_bytes)?;
     let outcome = match item {
-        Some(item) if launch(&mut select_command(&item)).unwrap_or(false) => {
+        Ok(item) if launch(&mut select_command(&item)).unwrap_or(false) => {
             return Ok(Revealed::Selected);
         }
-        Some(_) => Revealed::FolderOnly,
-        None => Revealed::Missing,
+        Ok(_) => Revealed::FolderOnly,
+        Err(outcome) => outcome,
     };
     let mut command = open_command(&folder);
     match launch(&mut command) {
@@ -51,8 +52,9 @@ pub(crate) fn reveal(
     }
 }
 
-/// The closest existing real directory on the way to `path_bytes`, and the item itself when it exists.
-fn resolve(root: &Path, path_bytes: &[u8]) -> Result<(PathBuf, Option<PathBuf>), String> {
+/// The closest existing real directory on the way to `path_bytes`, and the item itself when the walk reaches it, else
+/// why it stopped: `Missing` (nothing there) or `FolderOnly` (a link, junction or file, never entered).
+fn resolve(root: &Path, path_bytes: &[u8]) -> Result<(PathBuf, Result<PathBuf, Revealed>), String> {
     crate::check_git_path(path_bytes)?;
     // An untracked nested repository is listed as `nested/`.
     let path_bytes = path_bytes.strip_suffix(b"/").unwrap_or(path_bytes);
@@ -64,18 +66,18 @@ fn resolve(root: &Path, path_bytes: &[u8]) -> Result<(PathBuf, Option<PathBuf>),
     for (index, name) in names.iter().enumerate() {
         let candidate = folder.join(name);
         let Ok(metadata) = fs::symlink_metadata(&candidate) else {
-            break;
+            return Ok((folder, Err(Revealed::Missing)));
         };
         if index + 1 == names.len() {
-            return Ok((folder, Some(candidate)));
+            return Ok((folder, Ok(candidate)));
         }
         // `is_dir` of link metadata is false for symbolic links and junctions: they are never entered.
         if !metadata.is_dir() {
-            break;
+            return Ok((folder, Err(Revealed::FolderOnly)));
         }
         folder = candidate;
     }
-    Ok((folder, None))
+    unreachable!("a split yields at least one name")
 }
 
 /// One path component, refused when it could name anything but an entry of its parent folder.
@@ -90,16 +92,18 @@ fn component(name: &[u8]) -> Result<OsString, String> {
     crate::git_path_os_string(name)
 }
 
-/// Names Windows would read as something else: a drive or stream (`:`), a device (`NUL`, `COM1.txt`), or another
-/// name (trailing dots and spaces are dropped). Git refuses them too (`core.protectNTFS`).
+/// Names Windows would read as something else: a drive or stream (`:`), a device (`NUL`, `CONIN$`, `COM1.txt`,
+/// `LPT³`), or another name (trailing dots and spaces are dropped). Git refuses them too (`core.protectNTFS`).
 #[cfg(windows)]
 fn windows_unsafe(name: &[u8]) -> bool {
     let stem = name.split(|byte| *byte == b'.').next().unwrap_or_default();
     let stem = stem.trim_ascii_end().to_ascii_uppercase();
-    let device = matches!(stem.as_slice(), b"CON" | b"PRN" | b"AUX" | b"NUL")
-        || (stem.len() == 4
-            && (stem.starts_with(b"COM") || stem.starts_with(b"LPT"))
-            && stem[3].is_ascii_digit());
+    let device = matches!(
+        stem.as_slice(),
+        b"CON" | b"PRN" | b"AUX" | b"NUL" | b"CONIN$" | b"CONOUT$"
+    ) || ((stem.starts_with(b"COM") || stem.starts_with(b"LPT"))
+        // 1 to 9, or superscript 1, 2, 3 (U+00B9, U+00B2, U+00B3 in UTF-8)
+        && matches!(&stem[3..], [b'1'..=b'9'] | [0xC2, 0xB9 | 0xB2 | 0xB3]));
     device
         || name.ends_with(b".")
         || name.ends_with(b" ")
@@ -166,11 +170,10 @@ fn select_command(item: &Path) -> Command {
     command
 }
 
+/// Also `-R`: `open <folder>` would launch a package folder (`.app`, `.xcodeproj`) instead of showing it.
 #[cfg(target_os = "macos")]
 fn open_command(folder: &Path) -> Command {
-    let mut command = Command::new("/usr/bin/open");
-    command.arg(folder);
-    command
+    select_command(folder)
 }
 
 /// `org.freedesktop.FileManager1.ShowItems`, implemented by Nautilus, Dolphin, Nemo, Caja, Thunar and others.
@@ -354,6 +357,17 @@ mod tests {
     }
 
     #[test]
+    fn a_package_folder_is_shown_not_launched() {
+        let repo = repo_with(&["MyApp.xcodeproj/keep"]);
+        let package = repo.path.join("MyApp.xcodeproj");
+        let (revealed, started) = shown(&repo, b"MyApp.xcodeproj/project.pbxproj");
+        assert_eq!((revealed, &started), (Revealed::Missing, &opens(&package)));
+        // macOS `open <folder>` would launch Xcode or an `.app`; `-R` only shows it in Finder.
+        #[cfg(target_os = "macos")]
+        assert_eq!(started[1].to_str(), Some("-R"));
+    }
+
+    #[test]
     fn a_missing_parent_folder_opens_the_repository_root() {
         let repo = repo_with(&[]);
         assert_eq!(
@@ -401,6 +415,10 @@ mod tests {
                 b"a/b.txt:stream",
                 b"NUL",
                 b"a/com1.txt",
+                b"CONIN$",
+                b"a/conout$.txt",
+                "COM\u{b9}".as_bytes(),
+                "a/lpt\u{b3}.log".as_bytes(),
                 b"a/b.txt.",
                 b"a/b.txt ",
                 b"a/b?.txt",
@@ -439,9 +457,12 @@ mod tests {
         let link = link_outside(&repo, &outside.0);
         // The link itself is selected in the repository, not entered.
         assert_eq!(shown(&repo, b"link"), (Revealed::Selected, selects(&link)));
-        // A path through it stops at the last real folder: the root.
+        // A path through it stops at the last real folder, the root, and is not reported as missing.
         for path in [&b"link/secret.txt"[..], b"link/missing/x.txt"] {
-            assert_eq!(shown(&repo, path), (Revealed::Missing, opens(&repo.path)));
+            assert_eq!(
+                shown(&repo, path),
+                (Revealed::FolderOnly, opens(&repo.path))
+            );
         }
         assert!(outside.0.join("secret.txt").exists());
     }

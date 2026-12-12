@@ -276,6 +276,7 @@ function App() {
   const [recentFilter, setRecentFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
@@ -476,6 +477,7 @@ function App() {
       setHistoryFilter("");
       statusRefreshRef.current++;
       setStatusError(null);
+      setRevealError(null);
       closeFileDiff(); // also ends a pending diff load, which would otherwise hold every focus move back
       clearPersistTimer();
       setCommitMessage(opened.commit.draft);
@@ -862,16 +864,21 @@ function App() {
     });
   }
 
-  // Read-only: no status reload, and the focus stays on the button.
+  // Read-only: no status reload, and the focus stays on the button. It has its own error, leaves the status line to a
+  // stage or commit in progress, and drops a result for a repository closed since.
   async function revealInFileManager(path: string, pathBytes: number[]) {
     if (!repository) return;
-    setStatusError(null);
+    const targetPath = repository.path;
+    const stillOpen = () => repositoryPathRef.current === targetPath;
+    const statusLineFree = () => stillOpen() && !changingStatusRef.current && !committingRef.current;
+    setRevealError(null);
     try {
-      const revealed = await invoke<Revealed>("reveal_in_file_manager", { path: repository.path, pathBytes });
-      setActivity(revealMessage(path, revealed));
+      const revealed = await invoke<Revealed>("reveal_in_file_manager", { path: targetPath, pathBytes });
+      if (statusLineFree()) setActivity(revealMessage(path, revealed));
     } catch (error) {
-      setStatusError(`Could not show ${path} in the file explorer: ${error}`);
-      setActivity("");
+      if (!stillOpen()) return;
+      setRevealError(`Could not show ${path} in the file explorer: ${error}`);
+      if (statusLineFree()) setActivity("");
     }
   }
 
@@ -1147,6 +1154,7 @@ function App() {
                 <p className="status-truncated" role="status">Change list is truncated at 512 KiB.</p>
               )}
               {statusError && <p className="error-message" role="alert">{statusError}</p>}
+              {revealError && <p className="error-message" role="alert">{revealError}</p>}
               <div className="status-panels">
                 {(["staged", "unstaged"] as const).map((group) => {
                   const entries = repository.status[group];
@@ -1160,47 +1168,49 @@ function App() {
                             <li key={`${entry.kind}-${entry.path_bytes.join(",")}`}>
                               <span className={`status-kind status-${entry.kind}`}>{entry.kind}</span>
                               <code title={entry.path}>{entry.path}</code>
-                              <button
-                                id={`diff-${group}-${entry.path_bytes.join("-")}`}
-                                className="status-action"
-                                type="button"
-                                aria-label={`View diff for ${entry.path}`}
-                                onClick={() => void viewFileDiff(entry, group)}
-                              >
-                                Diff
-                              </button>
-                              <button
-                                className="status-action"
-                                type="button"
-                                aria-label={`Show ${entry.path} in file explorer`}
-                                title="Show in file explorer"
-                                onClick={() => void revealInFileManager(entry.path, entry.path_bytes)}
-                              >
-                                Show
-                              </button>
-                              {group === "staged" ? (
+                              <span className="status-actions">
                                 <button
-                                  data-group={group}
+                                  id={`diff-${group}-${entry.path_bytes.join("-")}`}
                                   className="status-action"
                                   type="button"
-                                  aria-label={`Unstage ${entry.path}`}
-                                  onClick={() => void changeStatusEntry(entry, "unstage")}
-                                  disabled={changingStatus || committing}
+                                  aria-label={`View diff for ${entry.path}`}
+                                  onClick={() => void viewFileDiff(entry, group)}
                                 >
-                                  Unstage
+                                  Diff
                                 </button>
-                              ) : (
                                 <button
-                                  data-group={group}
                                   className="status-action"
                                   type="button"
-                                  aria-label={`${entry.kind === "conflicting" ? "Stage resolution for" : "Stage"} ${entry.path}`}
-                                  onClick={() => void changeStatusEntry(entry, "stage")}
-                                  disabled={changingStatus || committing}
+                                  aria-label={`Show ${entry.path} in file explorer`}
+                                  title="Show in file explorer"
+                                  onClick={() => void revealInFileManager(entry.path, entry.path_bytes)}
                                 >
-                                  {entry.kind === "conflicting" ? "Stage resolution" : "Stage"}
+                                  Show
                                 </button>
-                              )}
+                                {group === "staged" ? (
+                                  <button
+                                    data-group={group}
+                                    className="status-action"
+                                    type="button"
+                                    aria-label={`Unstage ${entry.path}`}
+                                    onClick={() => void changeStatusEntry(entry, "unstage")}
+                                    disabled={changingStatus || committing}
+                                  >
+                                    Unstage
+                                  </button>
+                                ) : (
+                                  <button
+                                    data-group={group}
+                                    className="status-action"
+                                    type="button"
+                                    aria-label={`${entry.kind === "conflicting" ? "Stage resolution for" : "Stage"} ${entry.path}`}
+                                    onClick={() => void changeStatusEntry(entry, "stage")}
+                                    disabled={changingStatus || committing}
+                                  >
+                                    {entry.kind === "conflicting" ? "Stage resolution" : "Stage"}
+                                  </button>
+                                )}
+                              </span>
                             </li>
                           ))}
                         </ul>
