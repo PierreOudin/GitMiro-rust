@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
+import { type Revealed, revealLabel, revealMessage } from "./reveal";
 import {
   type Hunk,
   type HunkSelection,
@@ -861,6 +862,18 @@ function App() {
     });
   }
 
+  // Read-only: no status reload, and the focus stays on the button.
+  async function revealInFileManager(path: string, pathBytes: number[]) {
+    if (!repository) return;
+    setStatusError(null);
+    try {
+      const revealed = await invoke<Revealed>("reveal_in_file_manager", { path: repository.path, pathBytes });
+      setActivity(revealMessage(path, revealed));
+    } catch (error) {
+      setStatusError(`Could not show ${path} in the file explorer: ${error}`);
+    }
+  }
+
   function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
     void changeStatus(
       "resolve_conflict_file",
@@ -937,7 +950,7 @@ function App() {
                     {otherDiffGroup && (
                       // The file is listed in both groups: its other side is one click away.
                       <button
-                        className="button button-secondary file-diff-other"
+                        className="button button-secondary"
                         type="button"
                         disabled={changingStatus || committing}
                         onClick={() => void viewFileDiff({ path: selectedDiff.path, path_bytes: selectedDiff.pathBytes }, otherDiffGroup)}
@@ -945,6 +958,14 @@ function App() {
                         {otherDiffGroup === "staged" ? "View staged changes" : "View unstaged changes"}
                       </button>
                     )}
+                    <button
+                      className="button button-secondary"
+                      type="button"
+                      aria-label={revealLabel(selectedDiff.path)}
+                      onClick={() => void revealInFileManager(selectedDiff.path, selectedDiff.pathBytes)}
+                    >
+                      Show in file explorer
+                    </button>
                   </header>
                   {diffLoading && <p className="muted" role="status">Loading diff…</p>}
                   {diffError && (
@@ -1146,6 +1167,15 @@ function App() {
                                 onClick={() => void viewFileDiff(entry, group)}
                               >
                                 Diff
+                              </button>
+                              <button
+                                className="status-action"
+                                type="button"
+                                aria-label={revealLabel(entry.path)}
+                                title="Show in file explorer"
+                                onClick={() => void revealInFileManager(entry.path, entry.path_bytes)}
+                              >
+                                Show
                               </button>
                               {group === "staged" ? (
                                 <button

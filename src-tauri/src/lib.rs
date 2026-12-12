@@ -16,6 +16,7 @@ use std::{
 };
 use tauri::Manager;
 
+mod reveal;
 mod settings;
 
 const MAX_GIT_STDOUT_BYTES: usize = 512 * 1024;
@@ -2315,6 +2316,24 @@ async fn load_more_commits(
     .await
 }
 
+/// Shows a status path of the open repository in the system file manager (GM-78). Never runs Git on the path or
+/// writes anything; see `reveal.rs`.
+#[tauri::command]
+async fn reveal_in_file_manager(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+) -> Result<reveal::Revealed, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not show the file in the file explorer",
+        move |root| reveal::reveal(root, &path_bytes, reveal::launch),
+    )
+    .await
+}
+
 fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
@@ -2348,6 +2367,7 @@ pub fn run() {
             stage_status_entry,
             unstage_status_entry,
             apply_diff_selection,
+            reveal_in_file_manager,
             load_settings,
             save_settings
         ])

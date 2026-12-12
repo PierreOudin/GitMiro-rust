@@ -446,6 +446,7 @@
 
 .file-diff-heading > div {
   min-width: 0;
+  margin-right: auto; /* the buttons after the title sit on the right */
 }
 
 .repository-view .file-diff-heading h2 {
@@ -523,10 +524,6 @@
   font: 11px/1.55 "Geist Mono", monospace;
   tab-size: 4;
   white-space: pre;
-}
-
-.file-diff-other {
-  margin-left: auto;
 }
 
 .file-diff-error,
