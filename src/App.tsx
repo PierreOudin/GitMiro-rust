@@ -871,6 +871,7 @@ function App() {
       setActivity(revealMessage(path, revealed));
     } catch (error) {
       setStatusError(`Could not show ${path} in the file explorer: ${error}`);
+      setActivity("");
     }
   }
 

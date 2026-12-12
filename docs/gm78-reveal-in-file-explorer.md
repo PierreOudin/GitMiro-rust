@@ -1,0 +1,134 @@
+# GM-78: show a file in the system file explorer (T5.1.2)
+
+Task GM-78 (US5.1 / GM-38). Ports the Kotlin "Show in file explorer" action (GM-44 section 2,
+`RevealFileInSystemUseCase.kt` on `Isipharm/GitMiro@17ebdde5`). Code: `src-tauri/src/reveal.rs`, command in
+`src-tauri/src/lib.rs`, UI in `src/App.tsx` and `src/reveal.ts`.
+
+## IPC
+
+`reveal_in_file_manager(path, pathBytes) -> "selected" | "missing" | "folderOnly"`
+
+- `path` is the open repository root, checked by `AppState::open_root` (`in_open_repository`, non-mutating: it does
+  not wait for a stage or commit in progress). `pathBytes` are the Git bytes of a status entry. The page never sends a
+  filesystem path, a program or an argument.
+- No Git command runs on the path and nothing is written: the index, the worktree and `.git` are untouched (tested by
+  comparing `.git/index`, a worktree file, `git --no-optional-locks status` and the `.git` listing before and after).
+- No new Tauri capability, plugin or CSP change: the command is an app command like the others.
+
+## Path validation (`reveal::resolve`)
+
+`check_git_path` (non-empty, size, no NUL) is only the first step. Then:
+
+1. One trailing `/` is dropped (an untracked nested repository is listed as `nested/`).
+2. The bytes are split at `/`; each component must be a plain name. Refused: empty components (absolute path
+   `/etc/x`, `a//b`), `.`, `..`. On Windows also: `\`, `:` (drive `C:`, stream `a:s`), `<>"|?*` and control
+   characters, a trailing dot or space, device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or
+   without extension), and non-UTF-8 bytes ("Git path cannot be represented on Windows"). On Unix the bytes are used as
+   they are (`OsStr` from bytes, no UTF-8 requirement). All components are checked before the disk is read.
+3. The components are walked from the root with `symlink_metadata` (never follows a link). Every existing parent must
+   be a real directory; a symbolic link, a junction (Rust reports Windows name-surrogate reparse points as links, so
+   `is_dir()` is false), or a file ends the walk.
+4. If the last component exists, it is the item (even when it is itself a link: it is selected in its parent, which
+   is a real directory inside the repository). Otherwise the deepest real directory reached is opened: the closest
+   existing parent, never above the root.
+
+So a path can only reach the root or below it through real directories. Revealing a link to a folder outside the
+repository selects the link; a path through it (`link/secret.txt`) opens the root.
+
+## Commands per OS (no shell)
+
+| OS | Select the item | Open a folder (missing item or fallback) | Success |
+|---|---|---|---|
+| Windows | `explorer.exe /select,"<path>"` | `explorer.exe "<path>"` | started = success (Explorer returns non-zero even on success); never waited |
+| macOS | `/usr/bin/open -R <path>` | `/usr/bin/open <path>` | exit status within 5 s |
+| Linux | `dbus-send --session --print-reply --reply-timeout=4000 --dest=org.freedesktop.FileManager1 --type=method_call /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:<file URI> string:` | `xdg-open <path>` | exit status within 5 s |
+
+- Windows: the argument is passed with `raw_arg`, always quoted, `/` turned into `\` (Git reports the root as
+  `C:/...`, which Explorer rejects). Explorer splits an unquoted argument at commas; quoting keeps one path. A path
+  cannot contain `"` on Windows. A drive root gets a trailing `.` (`"C:\."`) so the closing quote is not escaped.
+  Explorer is a GUI program: no console window, no `CREATE_NO_WINDOW` needed.
+- Linux: the file URI percent-encodes every byte except `A-Z a-z 0-9 - . _ ~ /`. `dbus-send` splits `array:string:`
+  items at commas (the Kotlin `ponytail:` defect); an encoded comma is `%2C`, so the item stays whole, and non-UTF-8
+  names survive. `ShowItems` is implemented by Nautilus, Dolphin, Nemo, Caja, Thunar and others. `dbus-send` was
+  checked to exit with 1 when no `FileManager1` service exists (WSL Ubuntu, `ServiceUnknown`).
+- Unix: a command still running after 5 s counts as started and is reaped by a background thread (`ponytail:`).
+
+## Outcomes and fallbacks
+
+| Case | Result | Status line |
+|---|---|---|
+| Item exists, selection started | `selected` | "Showing `<path>` in the file explorer" |
+| Item missing (deleted, renamed away, parent gone) | `missing`, closest existing folder opened | "`<path>` is not on disk; opened its closest existing folder" |
+| Item exists, selection failed or its program is missing | `folderOnly`, parent folder opened | "Opened the folder of `<path>`; the file explorer could not select it" |
+| Folder cannot be opened either | error | "Could not show `<path>` in the file explorer: Could not start the file manager (`<program>`): ..." with `role="alert"` |
+| Refused path | error | "Path is outside the repository" or "Git path cannot be represented on Windows" |
+
+Directories (a submodule, an untracked nested repository) are selected in their parent, as in Kotlin.
+
+## UI
+
+- Each row of the staged and unstaged lists (including conflicts and deleted files) has a `Show` button between
+  `Diff` and `Stage`/`Unstage`; accessible name "Show `<path>` in file explorer" (starts with the visible text), tooltip
+  "Show in file explorer".
+- The diff header has a "Show in file explorer" button. The title block now takes the free space
+  (`margin-right: auto`), which replaces the `.file-diff-other` rule.
+- The action is read-only: it is never disabled by a stage or commit in progress, does not reload the status, and the
+  focus stays on the button. The outcome goes to the polite status line; errors go to the status column error
+  (`role="alert"`), which the next action clears.
+- No commit-files view exists yet, so the Kotlin "history files" entry point has no equivalent here.
+
+## Differences from Kotlin
+
+- Kotlin joins the path to the worktree without checking it stays inside; Rust refuses anything that could leave it
+  and never follows a link.
+- Kotlin `dbus-send` paths with commas select the wrong item; Rust percent-encodes the URI.
+- Kotlin falls back silently; Rust reports what happened (selected, closest folder, folder only) or a visible error.
+- Kotlin opens folders with `Desktop.open`/`xdg-open`/`open`/`explorer`; Rust uses the same native program as the
+  selection on Windows and macOS, `xdg-open` on Linux.
+
+## Limitations
+
+- Windows: Explorer gives no reliable result, so `selected` means "Explorer was started with `/select`".
+- macOS and Linux: covered by unit tests (argument lists, URI encoding, symbolic links, non-UTF-8 names) on Linux
+  (WSL Ubuntu) only; the real Finder, Nautilus or Dolphin behavior was not checked. Whether Finder or a Linux file
+  manager selects a symbolic link itself or its target is up to them. Without a `FileManager1` service and without
+  `xdg-open` (a bare WSL), the action shows the "Could not start the file manager (xdg-open)" error.
+- macOS was not compiled locally (no Mac in this task); the CI macOS job builds it.
+
+## Tests run
+
+Automated (Windows 11 Enterprise 26200, and Linux in WSL2 Ubuntu for the Unix code paths):
+
+- `cargo test reveal` (10 tests in `reveal.rs`, Windows and Linux): file and directory selected; spaces, accents,
+  Unicode and comma kept in one argument (Windows quoted `/select,"..."`; Linux URI with `%2C`, no `,` or space); deleted
+  file, renamed-away file and missing parent open the closest folder; untracked nested repository `nested/` selected;
+  absolute, `..`, `.`, empty, NUL (and on Windows `C:`, `\`, streams, devices, trailing dot or space, `?`) refused before
+  any command starts; a symbolic link (Linux) or junction (Windows) to an outside folder is selected, never entered;
+  non-UTF-8 name selected on Linux, refused on Windows; select failure or missing program falls back to the folder, then
+  a visible error; the real launcher reports a missing program; index, worktree, status and `.git` unchanged.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (Windows and Linux), full `cargo test` (Windows).
+- `npm test` (`tests/reveal.test.mjs`: accessible name, one message per outcome), `npm run build`.
+- Manual: `dbus-send ... ShowItems` exits with 1 when no `FileManager1` service runs (WSL Ubuntu).
+
+Real application (release `gitmiro.exe`, WebView2 driven over CDP with real Enter and Tab keys; Explorer windows read
+through `Shell.Application` COM: folder and selected items):
+
+| Action | Explorer | Status line / alert |
+|---|---|---|
+| Show `README.md` (modified) | repository root, `README.md` selected | "Showing README.md in the file explorer" |
+| Show `dossier à espaces/fi,chier é 文件.txt` | `dossier à espaces`, `fi,chier é 文件.txt` selected | Showing ... |
+| Show `new name.txt` (staged rename) | root, `new name.txt` selected | Showing ... |
+| Show `nested/` (untracked nested repository) | root, `nested` selected | Showing ... |
+| Show `to-delete.txt`, `old name.txt` (deleted, renamed away) | root opened, nothing selected | "... is not on disk; opened its closest existing folder" |
+| Show `gone-dir/inner.txt` (folder deleted) | root opened | idem |
+| Show `CON.txt` (index entry added with `core.protectNTFS=false`) | nothing opened | alert "Could not show CON.txt in the file explorer: Git path cannot be represented on Windows", status line cleared |
+| Diff header "Show in file explorer" on `README.md` | root, `README.md` selected | Showing ...; diff still shown |
+| Show `c.txt` (conflict), row and diff header | root, `c.txt` selected | Showing ... |
+
+- Focus stays on the activated button in every case; Tab order in a row: Diff, Show, Stage/Unstage.
+- No regression: Diff, Stage and Unstage of `README.md` by keyboard, conflict view and "Keep current" (resolved and
+  staged) work as before.
+- `.git/index` byte-identical and `git --no-optional-locks status --porcelain=v2 -z` identical before and after all
+  reveals; no console window seen.
+- Not tested for real: Finder (no Mac), a Linux desktop file manager (WSL has no `FileManager1` nor `xdg-open`), access
+  denied on a folder, a repository at a drive root.
