@@ -16,6 +16,7 @@ use std::{
 };
 use tauri::Manager;
 
+mod branches;
 mod conflict_blocks;
 mod conflict_side;
 mod reveal;
@@ -2354,6 +2355,88 @@ async fn reveal_in_file_manager(
     .await
 }
 
+/// Local and remote-tracking branches, HEAD (attached, detached or unborn) and the snapshot token the branch actions
+/// require (GM-87). Writes nothing.
+#[tauri::command]
+async fn list_branches(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<branches::Branches, String> {
+    in_open_repository(state, path, false, "Could not read the branches", |root| {
+        branches::list(root)
+    })
+    .await
+}
+
+/// Switches to the local branch `refname`, unless it no longer points to `expected_id` or the repository no longer
+/// reads as it did for `token` (GM-87).
+#[tauri::command]
+async fn checkout_branch(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    refname: String,
+    expected_id: String,
+    token: String,
+) -> Result<RepositorySummary, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not switch branches",
+        move |root| {
+            branches::checkout(root, &refname, &expected_id, &token)?;
+            repository_summary(root)
+        },
+    )
+    .await
+}
+
+/// Creates the branch `name` on the commit `start_id` and switches to it (GM-87).
+#[tauri::command]
+async fn create_branch(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    name: String,
+    start_id: String,
+    token: String,
+) -> Result<RepositorySummary, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not create the branch",
+        move |root| {
+            branches::create(root, &name, &start_id, &token)?;
+            repository_summary(root)
+        },
+    )
+    .await
+}
+
+/// Creates the branch `name` on the remote-tracking branch `remote_refname`, switches to it and sets the
+/// remote-tracking branch as its upstream (GM-87).
+#[tauri::command]
+async fn create_tracking_branch(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    remote_refname: String,
+    expected_id: String,
+    name: String,
+    token: String,
+) -> Result<RepositorySummary, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not create the branch",
+        move |root| {
+            branches::create_tracking(root, &remote_refname, &expected_id, &name, &token)?;
+            repository_summary(root)
+        },
+    )
+    .await
+}
+
 fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
@@ -2397,6 +2480,10 @@ pub fn run() {
             unstage_status_entry,
             apply_diff_selection,
             reveal_in_file_manager,
+            list_branches,
+            checkout_branch,
+            create_branch,
+            create_tracking_branch,
             load_settings,
             save_settings
         ])
