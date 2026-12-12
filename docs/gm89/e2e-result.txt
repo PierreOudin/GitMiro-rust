@@ -1,6 +1,7 @@
-work directory: %TEMP%\gitmiro-gm89-e4MiYe
+work directory: %TEMP%\gitmiro-gm89-eHQnU4
+DevTools port: 59036
 PASS  repository opens and the HEAD of the branch list is shown
-PASS  HEAD attached: branch and commit  -> On main at dd3bb5b
+PASS  HEAD attached: branch and commit  -> On main at 638e2e5
 PASS  main: current, 1 ahead 0 behind  -> current,↑1 ↓0
 PASS  gone upstream marked gone  -> gone
 PASS  unmappable upstream settings marked
@@ -50,9 +51,11 @@ hook failed
 PASS  HEAD did move to topic
 PASS  page reloaded after the error: label and current badge on topic
 PASS  Reload after the partial switch: topic is now current, nothing to confirm
+PASS  amend ticked before the branch action
 PASS  New branch opens from HEAD
 PASS  created and switched, once
 PASS  no error from the second click
+PASS  amend unticked after the branch action
 PASS  double click opens the create-from-remote confirmation
 PASS  local name proposed
 PASS  feature/x created, current, tracking origin/feature/x
@@ -60,7 +63,7 @@ PASS  rename opens on created
 PASS  renamed
 PASS  selection follows the new name
 PASS  delete merged opens
-PASS  delete dialog: name, commit, upstream, local only, safety rules  -> Branch merged at 8b81bca. Upstream: none.Only the local branch and its settings are deleted; no remote branch is changed.GitMiro deletes it only if every one of its commits is also on another local branch, a tag or a remote-tracking branch, and Git agrees that it is merged (into its upstream, else into HEAD). Otherwise nothing is deleted and the reason is shown. There is no forced delete.Refused, with nothing changed, if the repository changes before you confirm.
+PASS  delete dialog: name, commit, upstream, local only, safety rules  -> Branch merged at fe2f9bc. Upstream: none.Only the local branch and its settings are deleted; no remote branch is changed.GitMiro deletes it only if every one of its commits is also on another local branch, a tag or a remote-tracking branch, and Git agrees that it is merged (into its upstream, else into HEAD). Otherwise nothing is deleted and the reason is shown. There is no forced delete.Refused, with nothing changed, if the repository changes before you confirm.
 PASS  merged deleted
 PASS  delete unique opens
 PASS  unique refused: its commit would be lost  -> 'unique' holds 1 commit(s) that no other branch, tag or remote-tracking branch holds: deleting it would leave them only in the reflog. Merge or push them first. Nothing was changed
@@ -87,4 +90,4 @@ PASS  HEAD unborn shows the name, no commit
 PASS  New branch disabled with its reason
 PASS  the other repository's branches are gone
 
-81/81 passed
+83/83 passed
