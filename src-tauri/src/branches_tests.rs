@@ -2,8 +2,9 @@
 //! the config, the index (bytes and stages), the object count, every working tree file (ignored ones included) and the
 //! status before and after.
 use super::{
-    Branch, Head, UpstreamConfig, check_new_name, checkout, create, create_tracking, delete, list,
-    read, rename, set_upstream, upstream_changed,
+    Branch, Head, Setting, UpstreamConfig, check_new_name, checkout, create, create_tracking,
+    delete, deleted, list, parse_branch_config, read, rename, set_upstream, upstream_changed,
+    upstream_config,
 };
 use crate::conflict_blocks::tests::{State, state, with_fault};
 use crate::regression_tests::TempRepo;
@@ -1015,7 +1016,10 @@ fn logs(repo: &TempRepo) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn sorted_lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+    let mut lines: Vec<_> = text
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
     lines.sort();
     lines
 }
@@ -1218,6 +1222,7 @@ fn refuses_renaming_or_deleting_a_branch_in_a_linked_worktree() {
 fn reports_a_rename_whose_upstream_settings_could_not_move() {
     let repo = with_remote();
     repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+    repo.git(&["config", "branch.main.rebase", "true"]);
     let main = id(&repo, "main");
     let token = token(&repo);
     lock_config(&repo);
@@ -1228,6 +1233,7 @@ fn reports_a_rename_whose_upstream_settings_could_not_move() {
             && error.contains("'main' does not exist")
             && error.contains(&format!("'trunk' is on {main}"))
             && error.contains("still under 'main'")
+            && error.contains("branch.main.rebase (local config)")
             && error.contains("git config --rename-section branch.main branch.trunk")
             && !error.contains("Nothing was changed"),
         "{error}"
@@ -1243,6 +1249,10 @@ fn reports_a_rename_whose_upstream_settings_could_not_move() {
             .unwrap()
             .refname,
         "refs/remotes/origin/main"
+    );
+    assert_eq!(
+        setting(&repo, "branch.trunk.rebase").as_deref(),
+        Some("true")
     );
 }
 
@@ -1441,7 +1451,7 @@ fn reports_upstream_settings_left_after_a_delete() {
     unlock_config(&repo);
     assert!(
         error.contains(&format!("Deleted 'old' (it was on {one})"))
-            && error.contains("upstream settings remain")
+            && error.contains("settings remain in the repository config")
             && error.contains("git config --remove-section branch.old"),
         "{error}"
     );
@@ -1756,6 +1766,189 @@ fn reports_a_partly_changed_upstream() {
         error.contains("only partly changed (injected)")
             && error.contains("branch.old.remote is 'origin'")
             && error.contains("branch.old.merge is not set"),
+        "{error}"
+    );
+}
+
+// GM-88 validation fixes: every `branch.<name>.*` key, not only remote and merge.
+
+/// The repository's own `branch.<name>.*` lines (`key value`), empty when there are none.
+fn local_section(repo: &TempRepo, name: &str) -> String {
+    let pattern = format!(r"^branch\.{}\.", name.replace('.', r"\."));
+    let output = repo.run(&["config", "--local", "--get-regexp", &pattern]);
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn refuses_renaming_onto_existing_settings_of_any_key() {
+    for (key, value) in [
+        ("rebase", "true"),
+        ("pushRemote", "origin"),
+        ("description", "notes of an earlier branch"),
+    ] {
+        let repo = two_commits();
+        repo.git(&["branch", "side"]);
+        repo.git(&["config", "branch.side.rebase", "false"]);
+        repo.git(&["config", &format!("branch.new-side.{key}"), value]);
+        let side = id(&repo, "side");
+        let token = token(&repo);
+        let logs_before = logs(&repo);
+        // Refused before any change: HEAD, refs, config bytes, index, files (`refused`) and reflogs.
+        let error = refused(&repo, || {
+            rename(&repo.path, "refs/heads/side", &side, "new-side", &token)
+        });
+        assert!(
+            error.contains(&format!(
+                "branch.new-side.{} (local config)",
+                key.to_lowercase()
+            )) && error.contains("git config --remove-section branch.new-side")
+                && error.contains("Nothing was changed"),
+            "{key}: {error}"
+        );
+        assert_eq!(logs(&repo), logs_before, "{key}");
+        // Once they are removed as told, the rename moves side's own settings only.
+        repo.git(&["config", "--remove-section", "branch.new-side"]);
+        rename(&repo.path, "refs/heads/side", &side, "new-side", &token).unwrap();
+        assert_eq!(
+            local_section(&repo, "new-side"),
+            "branch.new-side.rebase false",
+            "{key}"
+        );
+        assert_eq!(local_section(&repo, "side"), "", "{key}");
+    }
+}
+
+#[test]
+fn renames_a_branch_with_every_setting_of_its_section() {
+    let repo = with_remote();
+    repo.git(&["branch", "--set-upstream-to=origin/main", "old"]);
+    for (key, value) in [
+        ("rebase", "merges"),
+        ("pushRemote", "origin"),
+        ("description", "release notes"),
+    ] {
+        repo.git(&["config", &format!("branch.old.{key}"), value]);
+    }
+    let section = local_section(&repo, "old");
+    assert_eq!(section.lines().count(), 5);
+    let others = config_except(&repo, &["old"]);
+    let old = id(&repo, "old");
+    rename(&repo.path, "refs/heads/old", &old, "renamed", &token(&repo)).unwrap();
+    assert_eq!(
+        local_section(&repo, "renamed"),
+        section.replace("branch.old.", "branch.renamed.")
+    );
+    assert_eq!(local_section(&repo, "old"), "");
+    assert_eq!(config_except(&repo, &["renamed"]), others);
+}
+
+#[test]
+fn reports_settings_left_after_deleting_a_branch_with_only_rebase() {
+    let repo = two_commits();
+    repo.git(&["branch", "side2"]); // on main: merged
+    repo.git(&["config", "branch.side2.rebase", "true"]);
+    repo.write("f.txt", "unsaved\n");
+    let side2 = id(&repo, "side2");
+    let token = token(&repo);
+    let (before, mut logs_before) = (everything(&repo), logs(&repo));
+    lock_config(&repo);
+    let error = delete(&repo.path, "refs/heads/side2", &side2, &token).unwrap_err();
+    unlock_config(&repo);
+    assert!(
+        error.contains(&format!(
+            "Deleted 'side2' (it was on {side2}), but its settings remain in the repository config \
+             (branch.side2.rebase (local config))"
+        )) && error.contains("git config --remove-section branch.side2")
+            && !error.contains("Nothing was changed"),
+        "{error}"
+    );
+    // Only the ref and its reflog went; HEAD, index, files and the config bytes are as before.
+    let after = everything(&repo);
+    assert_eq!(
+        (&after.head, &after.config, &after.state),
+        (&before.head, &before.config, &before.state)
+    );
+    let mut refs = sorted_lines(&before.refs);
+    refs.retain(|line| !line.starts_with("refs/heads/side2 "));
+    assert_eq!(sorted_lines(&after.refs), refs);
+    logs_before.remove("refs/heads/side2").unwrap();
+    assert_eq!(logs(&repo), logs_before);
+    // The announced recovery.
+    let others = config_except(&repo, &["side2"]);
+    repo.git(&["config", "--remove-section", "branch.side2"]);
+    assert_eq!(local_section(&repo, "side2"), "");
+    assert_eq!(config_except(&repo, &[]), others);
+}
+
+#[test]
+fn reads_settings_of_every_scope_and_leaves_other_files_alone() {
+    let repo = two_commits();
+    repo.git(&["config", "branch.x.rebase", "true"]);
+    repo.git(&["config", "branch.a.b.description", "two\nlines"]);
+    repo.git(&["config", "branch.autoSetupMerge", "always"]); // no branch name
+    let mut config = fs::read_to_string(repo.path.join(".git/config")).unwrap();
+    config.push_str("[branch \"bare\"]\n\tflag\n");
+    fs::write(repo.path.join(".git/config"), config).unwrap();
+    let dir = crate::test_dirs::TempDir::new("gm88-global");
+    let global = dir.0.join("gitconfig");
+    fs::write(&global, "[branch \"x\"]\n\tpushRemote = origin\n").unwrap();
+    // The scopes GitMiro cannot set from a test without changing the whole process's environment.
+    let output = crate::git_command()
+        .arg("-C")
+        .arg(&repo.path)
+        .args(["config", "-z", "--show-scope", "--get-regexp", r"^branch\."])
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_PARAMETERS", "'branch.x.merge=refs/heads/x'")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let parsed = parse_branch_config(&output.stdout);
+    let setting = |scope: &str, variable: &str, value: Option<&str>| Setting {
+        scope: scope.to_owned(),
+        variable: variable.to_owned(),
+        value: value.map(str::to_owned),
+    };
+    assert_eq!(
+        parsed["x"],
+        [
+            setting("global", "pushremote", Some("origin")),
+            setting("local", "rebase", Some("true")),
+            setting("command", "merge", Some("refs/heads/x")),
+        ]
+    );
+    assert_eq!(
+        parsed["a.b"],
+        [setting("local", "description", Some("two\nlines"))]
+    );
+    assert_eq!(parsed["bare"], [setting("local", "flag", None)]);
+    assert_eq!(parsed.len(), 3, "branch.autoSetupMerge names no branch");
+    assert_eq!(
+        upstream_config(&parsed["x"]),
+        UpstreamConfig {
+            remote: None,
+            merge: Some("refs/heads/x".to_owned()),
+        }
+    );
+
+    // After a delete: settings from another file are not the branch's, Git leaves them, so does GitMiro (success);
+    // any left in the repository's own config is a partial delete.
+    let before = read(&repo.path).unwrap();
+    let old = local(&before.branches.local, "old");
+    repo.git(&["update-ref", "-d", "refs/heads/old"]);
+    let mut now = read(&repo.path).unwrap();
+    now.config.insert(
+        "old".to_owned(),
+        vec![setting("global", "description", Some("kept"))],
+    );
+    deleted(&before, &now, old, None).unwrap();
+    now.config
+        .get_mut("old")
+        .unwrap()
+        .push(setting("local", "rebase", Some("true")));
+    let error = deleted(&before, &now, old, None).unwrap_err();
+    assert!(
+        error.contains("(branch.old.rebase (local config))") && !error.contains("description"),
         "{error}"
     );
 }

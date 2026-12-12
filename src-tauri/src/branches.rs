@@ -109,8 +109,68 @@ struct State {
     conflicts: bool,
     /// Why the working tree could not be fingerprinted: every mutation is then refused.
     unverifiable: Option<String>,
-    /// Upstream settings by branch name, also for a name no branch has (left by a failed rename or delete).
-    config: HashMap<String, UpstreamConfig>,
+    /// Every `branch.<name>.*` setting by branch name, also for a name no branch has (left by a failed rename or
+    /// delete): what a rename or delete must move or remove, whatever the key.
+    config: HashMap<String, Vec<Setting>>,
+}
+
+/// One `branch.<name>.<variable>` entry as Git reads it.
+#[derive(Clone, Debug, PartialEq)]
+struct Setting {
+    /// The scope of its file: `local` (the repository's own config, the only one `git branch` edits), `worktree`,
+    /// `global`, `system` or `command`.
+    scope: String,
+    /// As Git prints it, lower-cased: `remote`, `merge`, `rebase`, `pushremote`, `description`...
+    variable: String,
+    /// `None` for an entry without a value (`[branch "x"] flag`).
+    value: Option<String>,
+}
+
+fn section<'a>(state: &'a State, name: &str) -> &'a [Setting] {
+    state.config.get(name).map_or(&[], Vec::as_slice)
+}
+
+/// The settings `git branch --move` moves and `--delete` removes: the repository's own.
+fn local_settings<'a>(state: &'a State, name: &str) -> Vec<&'a Setting> {
+    section(state, name)
+        .iter()
+        .filter(|setting| setting.scope == "local")
+        .collect()
+}
+
+/// `branch.x.rebase (local config), branch.x.pushremote (global config)`.
+fn describe(name: &str, settings: &[&Setting]) -> String {
+    settings
+        .iter()
+        .map(|setting| {
+            format!(
+                "branch.{name}.{} ({} config)",
+                setting.variable, setting.scope
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `remote` and `merge` among a branch's settings, several values joined with newlines.
+fn upstream_config(settings: &[Setting]) -> UpstreamConfig {
+    let mut config = UpstreamConfig::default();
+    for setting in settings {
+        let field = match setting.variable.as_str() {
+            "remote" => &mut config.remote,
+            "merge" => &mut config.merge,
+            _ => continue,
+        };
+        let value = setting.value.as_deref().unwrap_or_default();
+        match field {
+            Some(values) => {
+                values.push('\n');
+                values.push_str(value);
+            }
+            None => *field = Some(value.to_owned()),
+        }
+    }
+    config
 }
 
 impl State {
@@ -176,16 +236,13 @@ fn read(root: &Path) -> Result<State, String> {
     })
 }
 
-fn branch_config(root: &Path) -> Result<HashMap<String, UpstreamConfig>, String> {
+/// Every `branch.<name>.<variable>` entry from every config file Git reads, in its order. The pattern is fixed: names
+/// are split here, never put in a regular expression.
+fn branch_config(root: &Path) -> Result<HashMap<String, Vec<Setting>>, String> {
     let (output, _) = execute(
         git_in(
             root,
-            &[
-                "config",
-                "-z",
-                "--get-regexp",
-                r"^branch\..*\.(remote|merge)$",
-            ],
+            &["config", "-z", "--show-scope", "--get-regexp", r"^branch\."],
         ),
         Collect {
             stdout_limit: MAX_HISTORY_REFS_BYTES,
@@ -196,31 +253,34 @@ fn branch_config(root: &Path) -> Result<HashMap<String, UpstreamConfig>, String>
     if !output.status.success() && output.status.code() != Some(1) {
         return Err(stderr_text(&output));
     }
-    let mut config = HashMap::<String, UpstreamConfig>::new();
-    // `key<LF>value<NUL>`, the key being `branch.<name>.remote` or `.merge` (a branch name holds no LF).
-    for entry in String::from_utf8_lossy(&output.stdout).split_terminator('\0') {
-        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+    Ok(parse_branch_config(&output.stdout))
+}
+
+/// Reads `git config -z --show-scope --get-regexp`: `scope<NUL>key<LF>value<NUL>`, or `scope<NUL>key<NUL>` without a
+/// value; a key holds no LF or NUL.
+fn parse_branch_config(output: &[u8]) -> HashMap<String, Vec<Setting>> {
+    let mut config = HashMap::<String, Vec<Setting>>::new();
+    let output = String::from_utf8_lossy(output);
+    let records: Vec<_> = output.split_terminator('\0').collect();
+    for [scope, entry] in records.as_chunks::<2>().0 {
+        let (key, value) = match entry.split_once('\n') {
+            Some((key, value)) => (key, Some(value.to_owned())),
+            None => (*entry, None),
+        };
+        // `branch.<name>.<variable>`; `branch.autoSetupMerge` and the like have no name.
         let Some((name, variable)) = key
             .strip_prefix("branch.")
             .and_then(|key| key.rsplit_once('.'))
         else {
             continue;
         };
-        let settings = config.entry(name.to_owned()).or_default();
-        let field = if variable == "remote" {
-            &mut settings.remote
-        } else {
-            &mut settings.merge
-        };
-        match field {
-            Some(values) => {
-                values.push('\n');
-                values.push_str(value);
-            }
-            None => *field = Some(value.to_owned()),
-        }
+        config.entry(name.to_owned()).or_default().push(Setting {
+            scope: (*scope).to_owned(),
+            variable: variable.to_owned(),
+            value,
+        });
     }
-    Ok(config)
+    config
 }
 
 /// What the status does not show: the bytes, type and executable bit of every untracked file and of every tracked
@@ -383,7 +443,7 @@ fn short_name(refname: &str) -> &str {
 fn refs(
     root: &Path,
     head: &Head,
-    config: &HashMap<String, UpstreamConfig>,
+    config: &HashMap<String, Vec<Setting>>,
 ) -> Result<(Vec<Branch>, Vec<Branch>), String> {
     let mut command = git_in(
         root,
@@ -433,8 +493,9 @@ fn refs(
             config: config
                 .get(name)
                 .filter(|_| is_local)
-                .cloned()
-                .unwrap_or_default(),
+                .map_or_else(UpstreamConfig::default, |settings| {
+                    upstream_config(settings)
+                }),
             worktree,
         };
         if is_local {
@@ -876,10 +937,6 @@ fn read_after(root: &Path, what: &str, error: Option<&str>) -> Result<State, Str
         })
 }
 
-fn settings(state: &State, name: &str) -> UpstreamConfig {
-    state.config.get(name).cloned().unwrap_or_default()
-}
-
 /// Renames the local branch `refname` (still at `expected_id`) to `new_name` with `git branch --move`, never `-M`: the
 /// commits, the reflog and the upstream settings move with it, HEAD follows when it is the current branch, the index
 /// and the working tree are not touched.
@@ -894,11 +951,16 @@ pub(crate) fn rename(
     let branch = local_branch(&state, refname, expected_id)?;
     not_in_other_worktree(branch)?;
     check_new_name(root, new_name, &state)?;
-    // Git would merge them into the renamed branch's own settings.
-    if state.config.contains_key(new_name) {
+    // Any key: Git would merge the repository's own into the renamed branch's settings (two `rebase` values), and
+    // those of other files would apply to it.
+    let taken: Vec<_> = section(&state, new_name).iter().collect();
+    if !taken.is_empty() {
         return Err(format!(
-            "Upstream settings for '{new_name}' are left from an earlier branch (branch.{new_name}.remote or \
-             .merge): remove them first. Nothing was changed"
+            "Settings for '{new_name}' already exist ({}), left from an earlier branch: Git would mix them with the \
+             settings of '{}'. Remove them first (`git config --remove-section branch.{new_name}` for the \
+             repository's own). Nothing was changed",
+            describe(new_name, &taken),
+            branch.name
         ));
     }
     let error = run(
@@ -929,17 +991,21 @@ fn renamed(
             .map(|branch| branch.id.as_str())
     };
     let (old_at, new_at) = (at(&old.refname), at(&new_ref));
-    let none = UpstreamConfig::default();
     let head = if old.current {
         matches!(&now.branches.head, Head::Attached { refname, id, .. } if *refname == new_ref && *id == old.id)
     } else {
         now.branches.head == before.branches.head
     };
-    let (old_settings, new_settings) = (settings(now, &old.name), settings(now, new_name));
+    // Every key and value of the repository's own section, in order: moved whole, or not at all.
+    let moving = local_settings(before, &old.name);
+    let (old_left, new_now) = (
+        local_settings(now, &old.name),
+        local_settings(now, new_name),
+    );
     if old_at.is_none()
         && new_at == Some(old.id.as_str())
-        && new_settings == old.config
-        && old_settings == none
+        && new_now == moving
+        && old_left.is_empty()
         && head
     {
         return error.map_or(Ok(()), |error| {
@@ -952,8 +1018,8 @@ fn renamed(
     let error = error.unwrap_or_else(|| "Git reported success".to_owned());
     if old_at == Some(old.id.as_str())
         && new_at.is_none()
-        && old_settings == old.config
-        && new_settings == none
+        && section(now, &old.name) == section(before, &old.name)
+        && section(now, new_name).is_empty()
         && now.same_as(before)
     {
         return Err(format!(
@@ -972,11 +1038,27 @@ fn renamed(
         state(new_name, new_at),
         now.branches.head.token()
     );
-    if old.config != none && old_settings == old.config && new_settings == none {
+    if !moving.is_empty() && old_left == moving && new_now.is_empty() {
         message.push_str(&format!(
-            "; the upstream settings are still under '{0}' (move them with `git config --rename-section \
-             branch.{0} branch.{new_name}`)",
-            old.name
+            "; the settings are still under '{0}' ({1}): move them with `git config --rename-section branch.{0} \
+             branch.{new_name}`",
+            old.name,
+            describe(&old.name, &old_left)
+        ));
+    } else if new_now != moving || !old_left.is_empty() {
+        message.push_str(&format!(
+            "; the repository's settings now hold {} under '{}' and {} under '{new_name}'",
+            if old_left.is_empty() {
+                "nothing".to_owned()
+            } else {
+                describe(&old.name, &old_left)
+            },
+            old.name,
+            if new_now.is_empty() {
+                "nothing".to_owned()
+            } else {
+                describe(new_name, &new_now)
+            },
         ));
     }
     if old_at.is_none() && new_at.is_none() {
@@ -1046,18 +1128,23 @@ fn deleted(
     error: Option<String>,
 ) -> Result<(), String> {
     let name = &branch.name;
+    let left = local_settings(now, name);
     match now
         .branches
         .local
         .iter()
         .find(|after| after.refname == branch.refname)
     {
-        // `git branch -d` deletes the ref, then warns but succeeds when it cannot remove the settings.
-        None if now.config.contains_key(name) => Err(format!(
-            "Deleted '{name}' (it was on {}), but its upstream settings remain{}: a new branch named '{name}' would \
-             inherit them. Remove them with `git config --remove-section branch.{name}`",
+        // `git branch -d` deletes the ref, then warns but succeeds when it cannot remove the section. Settings of
+        // other files (global, system) are not the branch's to remove: Git leaves them, so does GitMiro.
+        None if !left.is_empty() => Err(format!(
+            "Deleted '{name}' (it was on {}), but its settings remain in the repository config ({}){}: a new branch \
+             named '{name}' would inherit them. Remove them with `git config --remove-section branch.{name}`",
             branch.id,
-            error.map(|error| format!(" ({error})")).unwrap_or_default()
+            describe(name, &left),
+            error
+                .map(|error| format!("; Git reported: {error}"))
+                .unwrap_or_default()
         )),
         None => error.map_or(Ok(()), |error| {
             Err(format!(
@@ -1067,7 +1154,7 @@ fn deleted(
         }),
         Some(after) if after.id == branch.id => {
             let error = error.unwrap_or_else(|| "Git reported success".to_owned());
-            if now.same_as(before) && after.config == branch.config {
+            if now.same_as(before) && section(now, name) == section(before, name) {
                 Err(format!(
                     "Could not delete '{name}': {error}. Nothing was changed"
                 ))
@@ -1186,7 +1273,10 @@ fn upstream_changed(
         });
     }
     let error = error.unwrap_or_else(|| "Git reported success".to_owned());
-    if after.config == branch.config && after.upstream == branch.upstream && now.same_as(before) {
+    if section(now, name) == section(before, name)
+        && after.upstream == branch.upstream
+        && now.same_as(before)
+    {
         return Err(format!(
             "Could not change the upstream of '{name}': {error}. Nothing was changed"
         ));
