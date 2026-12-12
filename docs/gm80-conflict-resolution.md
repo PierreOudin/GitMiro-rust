@@ -5,8 +5,9 @@ Task GM-80 (US5.1 / GM-38). Code: `src-tauri/src/conflict_blocks.rs` (engine, IP
 preview), `src/ConflictResolver.tsx` (UI), `src/App.tsx` (integration), `tests/conflict-blocks.test.mjs`. Evidence:
 `docs/gm80/` (JGit comparison, real-app driver, screenshots).
 
-The whole-side resolution (`resolve_conflict_file`: Keep current / Keep incoming, then `git add`) is unchanged and stays
-on screen above the block resolver. The block resolver never reuses its `git add`.
+The whole-side resolution (`resolve_conflict_file`: Keep current / Keep incoming) stays on screen above the block
+resolver. Since GM-81 it has the same guarantees (confirmation, snapshot token, backup, staging through `index.lock`):
+see [Whole-side resolution (GM-81)](#whole-side-resolution-gm-81).
 
 ## Kotlin reference (read, not run, except its merge engine)
 
@@ -286,9 +287,86 @@ Limits (not hidden):
   GitMiro does not narrow them. On Unix it is `0700`/`0600` and refused otherwise; a process of the same user (or root)
   can read or delete backups on every system.
 - No guarantee holds against a process that bypasses the file sharing modes, `index.lock` or the file system's rights.
-- The whole-side resolution (Keep current / Keep incoming, `git checkout --ours/--theirs` then `git add`) is unchanged
-  and makes no backup: edits made by hand before it are replaced, as before GM-80.
+- (Until GM-81, the whole-side resolution ran `git checkout --ours/--theirs` then `git add` with no backup; see the
+  next section.)
 - Refusals after step 3 can leave one unreferenced blob (the result) in the object database; `git gc` prunes it.
+
+## Whole-side resolution (GM-81)
+
+Code: `src-tauri/src/conflict_side.rs`, tests `conflict_side_tests.rs`, dialog in `src/App.tsx`. Before GM-81,
+Keep current / Keep incoming ran `git checkout --ours|--theirs` (or `git rm --force` for a deleted side) then `git add`:
+edits made by hand before were replaced without a backup, without a confirmation and without a freshness check, and
+`git add` of a submodule staged its checked-out commit rather than the chosen one.
+
+Flow:
+
+1. The conflict diff (`get_file_diff`) carries a token in its `snapshot` field (`gm81-v1`, same layout as the GM-80
+   token, no attributes): the four stages, and the working tree entry, read without following links:
+   `missing`, `file <100644|100755> <size> <object id>` (`git hash-object --no-filters -- <file>`: Git reads the file,
+   nothing is held in memory, no size limit), `symlink <target, hex>`, `folder`, or `blocked` (a link or a file on the
+   way, as GM-78 walks it, or a special file). Reading it writes nothing.
+2. Keep current / Keep incoming opens a modal confirmation on **Cancel** (Escape presses it). It names the side and the
+   path, says whether the file is replaced or deleted (or, for a submodule, that only the recorded commit changes),
+   that the result is staged, that nothing is changed if the conflict changed, and that whatever stands at the path is
+   first moved to `gitmiro/conflict-backups`. The token is the one of the diff the dialog was opened on: a window
+   focus refresh meanwhile does not renew it.
+3. `resolve_conflict_file(side, token)` (serialized by `AppState.mutation`) reads everything again and refuses on any
+   difference ("The conflict changed since it was shown ... Nothing was changed; reload the conflict"; the page shows
+   it on the diff with **Reload diff**). It then refuses, with nothing changed: a `blocked` entry; a folder where a file
+   or link would go or would be deleted (GitMiro never replaces or deletes a folder); a file where a submodule folder
+   goes; an unknown index mode; a split index.
+4. Creates `index.lock` (refused if present, never removed), reads the stages again under it, and writes the chosen
+   entry (mode and object id of stage 2 or 3) as the only stage 0 entry into a copy of the index (`update-index
+   --index-info` with `GIT_INDEX_FILE`), or removes the path from the copy when that side deleted it; the copy is checked.
+5. When a file or link stands at the path: prepares the backup description (`kind`, `mode`, `size`, `object`,
+   `written-object`: the object id of what Git will write, computed by piping `cat-file --filters --path=<path>` into
+   `hash-object`, or the blob for a link, or `-` for a deletion; `action keep-current|keep-incoming`), then **moves**
+   the entry into the backup folder as `<id>.orig` (a rename: the entry itself, never copied, never overwritten; a link
+   is moved as a link). On Windows the rename fails while another program has the file open without delete sharing:
+   refused, nothing changed. The moved entry is read again (kind, mode, object id): if it is not the one the token
+   described (written between the check and the move) it is put back and the resolution refused. Then the folder is
+   flushed (Unix) and `<id>.txt` is published and read back as in GM-80. Any failure puts the entry back.
+6. Unless the side is a deletion or a submodule: `git checkout-index -- <path>` from the index copy writes the side
+   exactly as a checkout does (filters, end of line, executable bit, a link or, with `core.symlinks=false`, a file
+   holding the target). Without `-f` it refuses to write over anything: something created at the path in between is
+   never replaced. On failure the entry is put back.
+7. Renames the copy over the index while still holding the lock, removes the lock, returns the status.
+
+No case falls back to `git checkout --ours/--theirs`, `git rm` or `git add`.
+
+| Case | Behavior |
+|---|---|
+| Text or binary file, any size | moved to the backup, side checked out, staged |
+| Edits made by hand before the diff was opened | in the backup (`<id>.orig`), byte for byte |
+| File, stages changed after the diff was opened (edited, deleted, replaced by a folder, stage rewritten, resolved elsewhere) | refused, nothing changed |
+| Side deleted the file (modify/delete) | file moved to the backup (`written-object -`), path removed from the index |
+| Both deleted, nothing on disk | path removed from the index; no backup (nothing replaced) |
+| Symbolic link side (120000) | file or link at the path moved to the backup; Git checks the link out |
+| Link in the working tree | moved as a link (`kind symlink`, `.orig` is the link); its target is never touched |
+| Submodule (160000) side, or a deleted submodule | only the index entry changes; the folder and its content are never touched; no backup |
+| Folder where a file or link goes, file where a submodule goes, link or file on the way, special file | refused, nothing changed |
+| `index.lock` present, split index | refused, nothing changed |
+| Another program has the file open without delete sharing (Windows) | refused, nothing changed |
+
+Failures part way (each tested with an injected fault):
+
+- Writing the backup description fails: the entry is put back, nothing changed.
+- A crash after the move, before the description: the entry is complete in `<id>.orig` (moved, not copied), without a
+  `.txt`; the path is empty and the conflict is still in the index. Move it back by hand (there is nothing else at the
+  path). This is the one case where a `.orig` has no `.txt`.
+- `checkout-index` fails: the entry is put back, nothing changed (if something now stands at the path, the error says the
+  conflict is still in the index and names the backup).
+- Replacing the index fails: the working tree holds the side, the conflict stays in the index, the error says "not
+  staged" and names the backup; keeping the side again after a reload works (the new token covers the side's file).
+
+Restoring: as for GM-80, `<id>.txt` names the path; for `kind file`, check `git hash-object --no-filters <id>.orig`
+against `object`, and move or copy `<id>.orig` back once the path holds `written-object` (or is absent, for a
+deletion). For `kind symlink`, `<id>.orig` is the link itself: move it back. The index is not changed by a restore.
+
+Limits, beyond those of GM-80: `put_back` checks that the path is empty, then renames (std has no rename that refuses to
+replace): a file created at the path in those microseconds would be replaced. On Unix a parent folder replaced by a
+link between the walk and the move is not detected (as GM-80). After the swap the index entry has no stat data; the
+next `git status` re-reads the file, as after `update-index --index-info`.
 
 ## Tests
 
