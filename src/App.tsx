@@ -2,8 +2,11 @@ import "./App.css";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { type CSSProperties, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
+import type { ConflictBlocks, ConflictDraft, Resolution, Side } from "./conflict-blocks";
+import { ConflictResolver } from "./ConflictResolver";
+import { type Revealed, revealMessage } from "./reveal";
 import {
   type Hunk,
   type HunkSelection,
@@ -24,6 +27,8 @@ import {
 } from "./diff-selection";
 import { reachableCommitIds } from "./history-filter";
 import { isNearEnd } from "./scroll";
+import { type LoadedSettings, type Settings, applyTheme, resolveTheme } from "./theme";
+import { ThemeDialog, useSystemLight } from "./ThemeSettings";
 
 type GraphState = Record<string, string>;
 
@@ -51,12 +56,15 @@ type CommitMetadata = {
 type RepositoryStatus = { staged: StatusEntry[]; unstaged: StatusEntry[]; truncated: boolean; merging: boolean };
 type StatusEntry = { path: string; path_bytes: number[]; kind: "added" | "modified" | "removed" | "conflicting" };
 type ConflictVersion = { kind: "text" | "binary" | "submodule" | "deleted" | "tooLarge"; content: string | null };
+/** A Keep current / Keep incoming waiting for its confirmation, with the token of the conflict as it was shown. */
+type KeepSide = { path: string; pathBytes: number[]; side: Side; version: ConflictVersion; submodule: boolean; token: string };
 type FileDiff = {
   kind: "text" | "binary" | "submodule" | "conflict";
   patch: string | null;
   current: ConflictVersion | null;
   incoming: ConflictVersion | null;
-  /** The diff header (blob ids, modes) that `apply_diff_selection` checks; `null` for binary and conflict diffs. */
+  /** The diff header (blob ids, modes) that `apply_diff_selection` checks; for a conflict, the snapshot token that
+   * `resolve_conflict_file` checks (GM-81); `null` for binary diffs. */
   snapshot: string | null;
   hunks: Hunk[];
 };
@@ -79,7 +87,6 @@ type GitReference = { id: string; name: string; kind: "local" | "remote" | "tag"
 
 type CommitPage = Pick<RepositorySummary, "commits" | "has_more_commits" | "graph_state">;
 
-const GRAPH_COLORS = ["#42a5f5", "#ef5350", "#78909c", "#ff7043", "#66bb6a", "#ec407a"];
 const GRAPH_LANE_WIDTH = 18;
 const COMMIT_ROW_HEIGHT = 50;
 const REFERENCE_GROUPS: Array<{ kind: GitReference["kind"]; label: string }> = [
@@ -92,10 +99,10 @@ function referenceKey(reference: GitReference) {
   return `${reference.kind}:${reference.name}`;
 }
 
-function CommitGraph({ commit }: { commit: Commit }) {
+function CommitGraph({ commit, colors }: { commit: Commit; colors: string[] }) {
   const laneX = (lane: number) => GRAPH_LANE_WIDTH * (lane + 1);
   const centerY = COMMIT_ROW_HEIGHT / 2;
-  const color = (lane: number) => GRAPH_COLORS[lane % GRAPH_COLORS.length];
+  const color = (lane: number) => colors[lane % colors.length];
 
   return (
     <svg className="commit-graph" aria-hidden="true">
@@ -269,12 +276,19 @@ function showModal(dialog: HTMLDialogElement | null) {
   dialog?.showModal();
 }
 
-function App() {
+function App({ initialSettings }: { initialSettings: LoadedSettings }) {
+  const [settings, setSettings] = useState(initialSettings.settings);
+  // The theme the dialog shows before it is saved; null shows the saved one.
+  const [themePreview, setThemePreview] = useState<Settings | null>(null);
+  const [themeDialogOpen, setThemeDialogOpen] = useState(false);
+  const systemLight = useSystemLight();
+  const theme = useMemo(() => resolveTheme(themePreview ?? settings, systemLight), [themePreview, settings, systemLight]);
   const [repository, setRepository] = useState<RepositorySummary | null>(null);
   const [recentRepositories, setRecentRepositories] = useState(readRecentRepositories);
   const [recentFilter, setRecentFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
@@ -283,6 +297,11 @@ function App() {
   const [fileDiff, setFileDiff] = useState<FileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  // GM-80: the open conflict read by blocks (or why it cannot be), and the last refused write of it.
+  const [conflictBlocks, setConflictBlocks] = useState<ConflictBlocks | { status: "error"; reason: string } | null>(null);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  // Block choices and edits per file (path bytes), kept while the user looks elsewhere or the view reloads.
+  const conflictDraftsRef = useRef(new Map<string, ConflictDraft>());
   // Tied to the diff it was made on: a new snapshot (any change to the file's index or worktree side) drops it.
   const [lineSelection, setLineSelection] = useState<LineSelection>({ snapshot: null, keys: new Set() });
   const [commitMessage, setCommitMessage] = useState("");
@@ -298,7 +317,7 @@ function App() {
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [openGeneration, setOpenGeneration] = useState(0);
   // What the last operation is doing or did, announced politely; errors use their own role="alert" messages.
-  const [activity, setActivity] = useState("");
+  const [activity, setActivity] = useState(initialSettings.notice ?? "");
   const selectedDiffRef = useRef<typeof selectedDiff>(null);
   const openingRef = useRef(false);
   const loadingMoreRef = useRef(false);
@@ -306,6 +325,9 @@ function App() {
   const repositoryPathRef = useRef<string | null>(null);
   const fileDiffRef = useRef<FileDiff | null>(null);
   const identityOpenerRef = useRef<HTMLElement | null>(null);
+  const [keepSide, setKeepSide] = useState<KeepSide | null>(null);
+  const keepSideOpenerRef = useRef<HTMLElement | null>(null);
+  const themeOpenerRef = useRef<HTMLElement | null>(null);
   const cloneOpenerRef = useRef<HTMLElement | null>(null);
   const cloningRef = useRef(false);
   const focusTargetRef = useRef<(() => HTMLElement | null | undefined) | null>(null);
@@ -320,6 +342,9 @@ function App() {
 
   repositoryPathRef.current = repository?.path ?? null;
   fileDiffRef.current = fileDiff;
+
+  // Before paint, so a theme change never shows a frame of the old colors.
+  useLayoutEffect(() => applyTheme(theme), [theme]);
 
   // Only when a repository is opened: status refreshes replace `repository` and must not move the focus.
   useEffect(() => {
@@ -475,6 +500,7 @@ function App() {
       setHistoryFilter("");
       statusRefreshRef.current++;
       setStatusError(null);
+      setRevealError(null);
       closeFileDiff(); // also ends a pending diff load, which would otherwise hold every focus move back
       clearPersistTimer();
       setCommitMessage(opened.commit.draft);
@@ -658,6 +684,8 @@ function App() {
     setSelectedDiff(selection);
     setFileDiff(null);
     setDiffError(null);
+    setConflictBlocks(null);
+    setConflictError(null);
     setDiffLoading(true);
     try {
       const diff = await invoke<FileDiff>("get_file_diff", {
@@ -665,7 +693,15 @@ function App() {
         pathBytes: entry.path_bytes,
         group,
       });
-      if (requestId === diffRequestRef.current) setFileDiff(diff);
+      // A conflict is also read by blocks; failing that leaves the whole-side choice.
+      const blocks = diff.kind === "conflict"
+        ? await invoke<ConflictBlocks>("get_conflict_blocks", { path: targetPath, pathBytes: entry.path_bytes })
+          .catch((error) => ({ status: "error" as const, reason: String(error) }))
+        : null;
+      if (requestId === diffRequestRef.current) {
+        setFileDiff(diff);
+        setConflictBlocks(blocks);
+      }
     } catch (error) {
       if (requestId === diffRequestRef.current) setDiffError(String(error));
     } finally {
@@ -679,6 +715,8 @@ function App() {
     setSelectedDiff(null);
     setFileDiff(null);
     setDiffError(null);
+    setConflictBlocks(null);
+    setConflictError(null);
     setDiffLoading(false);
   }
 
@@ -810,7 +848,7 @@ function App() {
   }
 
   // Runs a stage, unstage or resolve command on `pathBytes`, then shows the new status; a diff open on that file
-  // follows it into `nextGroup`.
+  // follows it into `nextGroup`. `onError` replaces the status pane error.
   async function changeStatus(
     command: string,
     args: Record<string, unknown>,
@@ -818,6 +856,7 @@ function App() {
     nextGroup: StatusGroup,
     [running, done]: [string, string],
     focusTarget: () => HTMLElement | null | undefined,
+    { onDone, onError }: { onDone?: () => void; onError?: (message: string) => void } = {},
   ) {
     if (!repository || changingStatusRef.current || committingRef.current) return;
     const targetPath = repository.path;
@@ -830,6 +869,7 @@ function App() {
     try {
       const status = await invoke<RepositoryStatus>(command, { path: targetPath, pathBytes, ...args });
       if (requestId === statusRefreshRef.current) {
+        onDone?.();
         setActivity(done);
         setRepository((current) => current?.path === targetPath ? { ...current, status } : current);
         const currentSelection = selectedDiffRef.current;
@@ -841,7 +881,7 @@ function App() {
       }
     } catch (error) {
       if (requestId === statusRefreshRef.current) {
-        setStatusError(String(error));
+        (onError ?? setStatusError)(String(error));
         setActivity("");
       }
     } finally {
@@ -861,14 +901,71 @@ function App() {
     });
   }
 
-  function resolveConflict(pathBytes: number[], side: "current" | "incoming") {
+  // Read-only: no status reload, and the focus stays on the button. It has its own error, leaves the status line to a
+  // stage or commit in progress, and drops a result for a repository closed since.
+  async function revealInFileManager(path: string, pathBytes: number[]) {
+    if (!repository) return;
+    const targetPath = repository.path;
+    const stillOpen = () => repositoryPathRef.current === targetPath;
+    const statusLineFree = () => stillOpen() && !changingStatusRef.current && !committingRef.current;
+    setRevealError(null);
+    try {
+      const revealed = await invoke<Revealed>("reveal_in_file_manager", { path: targetPath, pathBytes });
+      if (statusLineFree()) setActivity(revealMessage(path, revealed));
+    } catch (error) {
+      if (!stillOpen()) return;
+      setRevealError(`Could not show ${path} in the file explorer: ${error}`);
+      if (statusLineFree()) setActivity("");
+    }
+  }
+
+  // GM-81: keeps the confirmed side. Rust refuses it, changing nothing, when the conflict changed since the diff the
+  // dialog was opened on; the error stays on the diff, with Reload diff.
+  function resolveConflict({ path, pathBytes, side, token }: KeepSide) {
+    setKeepSide(null);
     void changeStatus(
       "resolve_conflict_file",
-      { side },
+      { side, token },
       pathBytes,
       "staged",
-      ["Resolving the conflict…", `Conflict resolved with the ${side} side and staged`],
+      [
+        `Keeping the ${side} side of ${path}…`,
+        `Conflict of ${path} resolved with the ${side} side and staged. Any previous content is backed up in gitmiro/conflict-backups in the Git folder`,
+      ],
       () => document.getElementById("commit-message"), // the Keep buttons are replaced
+      {
+        onDone: () => conflictDraftsRef.current.delete(pathBytes.join(",")),
+        onError: (message) => {
+          setDiffError(message);
+          focusTargetRef.current = () => document.querySelector<HTMLElement>(".file-diff-error button");
+        },
+      },
+    );
+  }
+
+  // GM-80: writes the block or hand-edited resolution the page confirmed. Rust refuses it, writing nothing, when the
+  // conflict changed since `token`; the error stays in the resolver, whose choices and edits are kept.
+  function applyConflictResolution(resolution: Resolution, stage: boolean) {
+    if (!selectedDiff || conflictBlocks?.status !== "ready") return;
+    const { path, pathBytes } = selectedDiff;
+    setConflictError(null);
+    void changeStatus(
+      "apply_conflict_blocks",
+      { token: conflictBlocks.token, resolution, stage },
+      pathBytes,
+      stage ? "staged" : "unstaged",
+      [
+        `Writing the resolution of ${path}…`,
+        `${stage ? `Resolution of ${path} written and staged` : `Resolution written to ${path}; it stays in conflict in the index until staged`}. Its previous content is backed up in gitmiro/conflict-backups in the Git folder`,
+      ],
+      () => document.getElementById(stage ? "commit-message" : "conflict-blocks-title"),
+      {
+        onDone: () => conflictDraftsRef.current.delete(pathBytes.join(",")),
+        onError: (message) => {
+          setConflictError(message);
+          focusTargetRef.current = () => document.getElementById("conflict-reload");
+        },
+      },
     );
   }
 
@@ -877,6 +974,15 @@ function App() {
       <header className="titlebar" data-tauri-drag-region>
         <span className="wordmark">GitMiro</span>
         <p className="activity" role="status">{activity}</p>
+        <button
+          className="button button-secondary titlebar-button"
+          onClick={() => {
+            themeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            setThemeDialogOpen(true);
+          }}
+        >
+          Theme
+        </button>
       </header>
       {repository ? (
         <section className="repository-view">
@@ -937,7 +1043,7 @@ function App() {
                     {otherDiffGroup && (
                       // The file is listed in both groups: its other side is one click away.
                       <button
-                        className="button button-secondary file-diff-other"
+                        className="button button-secondary"
                         type="button"
                         disabled={changingStatus || committing}
                         onClick={() => void viewFileDiff({ path: selectedDiff.path, path_bytes: selectedDiff.pathBytes }, otherDiffGroup)}
@@ -945,6 +1051,14 @@ function App() {
                         {otherDiffGroup === "staged" ? "View staged changes" : "View unstaged changes"}
                       </button>
                     )}
+                    <button
+                      className="button button-secondary"
+                      type="button"
+                      aria-label={`Show ${selectedDiff.path} in file explorer`}
+                      onClick={() => void revealInFileManager(selectedDiff.path, selectedDiff.pathBytes)}
+                    >
+                      Show in file explorer
+                    </button>
                   </header>
                   {diffLoading && <p className="muted" role="status">Loading diff…</p>}
                   {diffError && (
@@ -962,8 +1076,13 @@ function App() {
                   )}
                   {fileDiff?.kind === "binary" && <p className="muted" role="status">Binary file preview is not available.</p>}
                   {fileDiff?.kind === "conflict" && (
-                    <>
-                      <p className="muted" role="status">Choose a complete side to resolve and stage this file.</p>
+                    <div className="conflict-view">
+                      <p className="muted conflict-note" role="status">
+                        {conflictBlocks?.status === "ready"
+                          ? "Keep a complete side to resolve and stage this file, or resolve it block by block below."
+                          : "Keep a complete side to resolve and stage this file."}
+                        {!fileDiff.snapshot && " Keep current and Keep incoming are unavailable: the file in the working tree cannot be read."}
+                      </p>
                       <div className="conflict-preview">
                         {(["current", "incoming"] as const).map((side) => {
                           const version = fileDiff[side];
@@ -976,8 +1095,18 @@ function App() {
                                 <button
                                   className="button button-secondary"
                                   type="button"
-                                  onClick={() => void resolveConflict(selectedDiff.pathBytes, side)}
-                                  disabled={changingStatus || committing}
+                                  onClick={(event) => {
+                                    keepSideOpenerRef.current = event.currentTarget;
+                                    setKeepSide({
+                                      path: selectedDiff.path,
+                                      pathBytes: selectedDiff.pathBytes,
+                                      side,
+                                      version,
+                                      submodule: fileDiff.current?.kind === "submodule" || fileDiff.incoming?.kind === "submodule",
+                                      token: fileDiff.snapshot ?? "",
+                                    });
+                                  }}
+                                  disabled={changingStatus || committing || !fileDiff.snapshot}
                                 >
                                   {version.kind === "deleted" ? `Keep ${side} (delete)` : `Keep ${side}`}
                                 </button>
@@ -997,7 +1126,30 @@ function App() {
                           );
                         })}
                       </div>
-                    </>
+                      {conflictBlocks?.status === "ready" ? (
+                        <ConflictResolver
+                          key={conflictBlocks.token}
+                          path={selectedDiff.path}
+                          blocks={conflictBlocks}
+                          draft={conflictDraftsRef.current.get(selectedDiff.pathBytes.join(","))}
+                          busy={changingStatus || committing}
+                          error={conflictError}
+                          onDraft={(draft) => conflictDraftsRef.current.set(selectedDiff.pathBytes.join(","), draft)}
+                          onApply={applyConflictResolution}
+                          onReload={() => {
+                            focusTargetRef.current = () => document.getElementById("conflict-blocks-title");
+                            void viewFileDiff({ path: selectedDiff.path, path_bytes: selectedDiff.pathBytes }, selectedDiff.group);
+                          }}
+                        />
+                      ) : conflictBlocks && (
+                        <p
+                          className={`${conflictBlocks.status === "error" ? "error-message" : "muted"} conflict-note`}
+                          role={conflictBlocks.status === "error" ? "alert" : "status"}
+                        >
+                          Block resolution is not available: {conflictBlocks.reason}
+                        </p>
+                      )}
+                    </div>
                   )}
                   {fileDiff?.kind === "submodule" && <p className="muted" role="status">Submodule change</p>}
                   {(fileDiff?.kind === "text" || fileDiff?.kind === "submodule") && (
@@ -1047,7 +1199,7 @@ function App() {
                       <ol className="commit-list">
                         {repository.commits.map((commit) => (
                           <li className={reachableCommits && !reachableCommits.has(commit.id) ? "commit-dimmed" : undefined} key={commit.id}>
-                            <CommitGraph commit={commit} />
+                            <CommitGraph commit={commit} colors={theme.graphColors} />
                             <code>{commit.id.slice(0, 7)}</code>
                             <span className="commit-refs">
                               {commit.references.map((reference) => (
@@ -1125,6 +1277,7 @@ function App() {
                 <p className="status-truncated" role="status">Change list is truncated at 512 KiB.</p>
               )}
               {statusError && <p className="error-message" role="alert">{statusError}</p>}
+              {revealError && <p className="error-message" role="alert">{revealError}</p>}
               <div className="status-panels">
                 {(["staged", "unstaged"] as const).map((group) => {
                   const entries = repository.status[group];
@@ -1138,38 +1291,52 @@ function App() {
                             <li key={`${entry.kind}-${entry.path_bytes.join(",")}`}>
                               <span className={`status-kind status-${entry.kind}`}>{entry.kind}</span>
                               <code title={entry.path}>{entry.path}</code>
-                              <button
-                                id={`diff-${group}-${entry.path_bytes.join("-")}`}
-                                className="status-action"
-                                type="button"
-                                aria-label={`View diff for ${entry.path}`}
-                                onClick={() => void viewFileDiff(entry, group)}
-                              >
-                                Diff
-                              </button>
-                              {group === "staged" ? (
+                              <span className="status-actions">
                                 <button
-                                  data-group={group}
+                                  id={`diff-${group}-${entry.path_bytes.join("-")}`}
                                   className="status-action"
                                   type="button"
-                                  aria-label={`Unstage ${entry.path}`}
-                                  onClick={() => void changeStatusEntry(entry, "unstage")}
-                                  disabled={changingStatus || committing}
+                                  aria-label={`View diff for ${entry.path}`}
+                                  onClick={() => void viewFileDiff(entry, group)}
                                 >
-                                  Unstage
+                                  Diff
                                 </button>
-                              ) : (
                                 <button
-                                  data-group={group}
                                   className="status-action"
                                   type="button"
-                                  aria-label={`${entry.kind === "conflicting" ? "Stage resolution for" : "Stage"} ${entry.path}`}
-                                  onClick={() => void changeStatusEntry(entry, "stage")}
-                                  disabled={changingStatus || committing}
+                                  aria-label={`Show ${entry.path} in file explorer`}
+                                  title="Show in file explorer"
+                                  onClick={() => void revealInFileManager(entry.path, entry.path_bytes)}
                                 >
-                                  {entry.kind === "conflicting" ? "Stage resolution" : "Stage"}
+                                  {/* A folder icon: a text label would leave the path almost no room in the column. */}
+                                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                                    <path d="M1.5 3h4.5l1.5 1.5h7v8.5h-13z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                                  </svg>
                                 </button>
-                              )}
+                                {group === "staged" ? (
+                                  <button
+                                    data-group={group}
+                                    className="status-action"
+                                    type="button"
+                                    aria-label={`Unstage ${entry.path}`}
+                                    onClick={() => void changeStatusEntry(entry, "unstage")}
+                                    disabled={changingStatus || committing}
+                                  >
+                                    Unstage
+                                  </button>
+                                ) : (
+                                  <button
+                                    data-group={group}
+                                    className="status-action"
+                                    type="button"
+                                    aria-label={`${entry.kind === "conflicting" ? "Stage resolution for" : "Stage"} ${entry.path}`}
+                                    onClick={() => void changeStatusEntry(entry, "stage")}
+                                    disabled={changingStatus || committing}
+                                  >
+                                    {entry.kind === "conflicting" ? "Stage resolution" : "Stage"}
+                                  </button>
+                                )}
+                              </span>
                             </li>
                           ))}
                         </ul>
@@ -1253,6 +1420,29 @@ function App() {
           </section>
         </section>
       )}
+      {keepSide && (
+        // Modal, opened on Cancel; Escape presses Cancel (key handler above). Nothing is written before the confirmation.
+        <dialog className="dialog" aria-labelledby="keep-side-title" aria-describedby="keep-side-body" ref={showModal}>
+          <h2 id="keep-side-title">Keep the {keepSide.side} side?</h2>
+          <div id="keep-side-body" className="conflict-confirm">
+            <p>
+              {keepSide.submodule && keepSide.version.kind === "deleted" ? <>The {keepSide.side} side deleted the submodule <code>{keepSide.path}</code>: GitMiro removes it from the index. The submodule's folder is not changed.</>
+                : keepSide.version.kind === "deleted" ? <>The {keepSide.side} side deleted <code>{keepSide.path}</code>: GitMiro deletes it from the working tree.</>
+                : keepSide.version.kind === "submodule" ? <>GitMiro keeps submodule commit <code>{keepSide.version.content}</code> for <code>{keepSide.path}</code>. The submodule's folder is not changed.</>
+                  : <>GitMiro replaces <code>{keepSide.path}</code> in the working tree with its {keepSide.side} version.</>}
+            </p>
+            <p>The result is then staged: the conflict is resolved in the index, ready to commit.</p>
+            <p className="muted">Nothing is changed if the file or its index entries changed since the conflict was loaded.
+              {!keepSide.submodule && <> Whatever the working tree holds at this path now, including edits made by hand, is first moved to the Git folder (<code>gitmiro/conflict-backups</code>), where it can be restored.</>}</p>
+          </div>
+          <footer>
+            <button className="button button-secondary" type="button" data-cancel autoFocus onClick={() => closeDialog(setKeepSide, keepSideOpenerRef)}>Cancel</button>
+            <button className="button button-primary" type="button" disabled={changingStatus || committing} onClick={() => resolveConflict(keepSide)}>
+              {keepSide.version.kind === "deleted" ? "Delete and stage" : `Keep ${keepSide.side} and stage`}
+            </button>
+          </footer>
+        </dialog>
+      )}
       {identityPrompt && (
         // A modal <dialog>: the page behind is inert and Tab never reaches it. Escape is handled with the other keys.
         <dialog className="dialog" aria-labelledby="identity-title" ref={showModal}>
@@ -1285,6 +1475,20 @@ function App() {
             </footer>
           </form>
         </dialog>
+      )}
+      {themeDialogOpen && (
+        <ThemeDialog
+          saved={settings}
+          notice={initialSettings.notice}
+          onPreview={setThemePreview}
+          onSaved={(saved) => {
+            setSettings(saved);
+            setThemePreview(null);
+            setActivity("Theme saved");
+            closeDialog(() => setThemeDialogOpen(false), themeOpenerRef);
+          }}
+          onClose={() => closeDialog(() => setThemeDialogOpen(false), themeOpenerRef)}
+        />
       )}
       {clonePrompt && (
         <dialog id="clone-dialog" className="dialog" aria-labelledby="clone-title" ref={showModal}>

@@ -1,0 +1,72 @@
+PASS  v1 settings: dark applied at startup
+PASS  v1 settings: loading leaves the file untouched
+PASS  repository opens with eight conflicts
+PASS  history and graph are shown
+PASS  hand.txt conflict opens with both Keep buttons
+PASS  opening the diff changed nothing
+PASS  Enter opens the confirmation on Cancel
+PASS  dialog names the side, the replacement, the staging and the backup  -> GitMiro replaces hand.txt in the working tree with its current version.The result is then staged: the conflict is resolved in the index, ready to commit.Nothing is changed if the file or its index entries changed since the conflict was loaded. Whatever the working tree holds at this path now, including edits made by hand, is first moved to the Git folder (gitmiro/conflict-backups), where it can be restored.
+PASS  dialog is labelled and described
+PASS  the dialog wrote nothing
+PASS  Escape cancels, focus back on Keep current, nothing changed
+PASS  Tab reaches Keep current and stage
+PASS  activity announces the staged side and the backup
+PASS  hand.txt holds the current side
+PASS  hand.txt is staged as the current blob
+PASS  one backup of hand.txt (file, keep-current)
+PASS  hand edits restored byte for byte
+PASS  the file still holds what GitMiro wrote
+PASS  focus moves to the commit message
+PASS  hand.txt leaves the status lists (resolved to HEAD)
+PASS  no index.lock left
+PASS  binary.bin: dialog on Cancel, then kept
+PASS  binary.bin holds the incoming bytes
+PASS  binary.bin staged as the incoming blob
+PASS  binary edits restored byte for byte
+PASS  gone.txt offers Keep incoming (delete)
+PASS  dialog says the file is deleted
+PASS  gone.txt deleted from the working tree and the index
+PASS  gone.txt backed up (written-object -) and restored byte for byte
+PASS  refused with an alert on the diff
+PASS  the other editor's content and the stages are kept, no backup
+PASS  focus moves to Reload diff
+PASS  Reload diff clears the error
+PASS  after reload the side is kept and the other editor's text backed up
+PASS  index change refused
+PASS  index, file and backups unchanged
+PASS  after reload the new incoming entry is kept
+PASS  dialog names the submodule commit and promises no folder change  -> GitMiro keeps submodule commit 003e614213ce876382d9ada7c887c74e9893aec9 for module. The submodule's folder is not changed.The result is then staged: the conflict is resolved in the index, ready to commit.Nothing is changed if the file or its index entries changed since the conflict was loaded.
+PASS  module staged as the incoming commit
+PASS  submodule folder untouched, no backup
+PASS  link: dialog on Cancel, then kept
+PASS  link staged as the current link
+PASS  link written as Git checks it out
+PASS  the file that stood there restored byte for byte
+PASS  blocks.txt opens with its blocks
+PASS  block confirmation opens on Cancel
+PASS  blocks.txt holds the incoming blocks, staged
+PASS  blocks.txt backed up (write-and-stage)
+PASS  no conflict left
+PASS  neighbours untouched (keep.txt, notes.txt, submodule work)
+PASS  no backup is listed by Git or the app
+PASS  notes.txt: status line
+PASS  notes.txt selected in Explorer  -> C:\Users\PiOudi\AppData\Local\Temp\claude\1ef1825462cc00e1\25d71858-389b-42b1-82bb-9ff3fafbd9ab\scratchpad\gm81-e2e\us51-repo|notes.txt
+PASS  gone.txt (deleted): closest folder opened  -> C:\Users\PiOudi\AppData\Local\Temp\claude\1ef1825462cc00e1\25d71858-389b-42b1-82bb-9ff3fafbd9ab\scratchpad\gm81-e2e\us51-repo|
+PASS  revealing changed nothing in Git
+PASS  notes.txt diff shows its added line
+PASS  Stage notes.txt
+PASS  Unstage notes.txt
+PASS  merge commit created with two parents
+PASS  working tree clean after the commit (backups not listed)
+PASS  F6 moves between panes  -> Local branches > Create commit
+PASS  Dark Blue saved as version 2  -> {"custom_theme":null,"theme":"dark_blue","version":2}
+PASS  custom preview applies
+PASS  Escape cancels the preview and saves nothing
+PASS  Dark Blue survives a restart
+PASS  recent repositories survive the restart  -> ["<scratch>/gm81-e2e/us51-repo","C:\\Users\\PiOudi\\AppData\\Local\\Temp\\claude\\1ef1825462cc00e1\\25d71858-389b-42b1-82bb-9ff3fafbd9ab\\scratchpad\\gm81-e2e\\us51-repo","C:\\gm81\\kept-recent"]
+PASS  future version: defaults and a notice  -> C:\Users\PiOudi\AppData\Roaming\com.isipharm.gitmiro\settings.json was written by a newer GitMiro (settings version 99). Default settings are used and will not be saved.
+PASS  future version: saving is refused and the file untouched
+PASS  Kotlin GitMiro / Gitnuro folders unchanged
+PASS  Tauri identifier unchanged
+
+70/70 passed

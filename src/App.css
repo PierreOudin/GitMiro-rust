@@ -333,7 +333,7 @@
 }
 
 .dialog::backdrop {
-  background: rgb(0 0 0 / 36%);
+  background: var(--backdrop, rgb(0 0 0 / 36%)); /* older WebViews: ::backdrop inherits no custom property */
 }
 
 .dialog form {
@@ -446,6 +446,7 @@
 
 .file-diff-heading > div {
   min-width: 0;
+  margin-right: auto; /* the buttons after the title sit on the right */
 }
 
 .repository-view .file-diff-heading h2 {
@@ -512,6 +513,243 @@
   padding: 10px;
 }
 
+/* GM-80: the whole-side previews, then the block resolver, scroll together. */
+.conflict-view {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.conflict-view .conflict-preview {
+  flex: none;
+  overflow: visible;
+}
+
+.conflict-view .conflict-version > pre {
+  max-height: 220px;
+}
+
+.conflict-note {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 12px;
+}
+
+.conflict-blocks {
+  margin: 0 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.conflict-blocks-header,
+.conflict-result > header,
+.conflict-block > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.conflict-blocks h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.conflict-blocks-header p {
+  margin: 0 auto 0 0;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.conflict-chunks {
+  overflow-x: auto;
+  padding: 8px 0;
+}
+
+.conflict-line {
+  display: block;
+  min-height: 1.7em;
+  padding: 0 10px;
+  color: var(--ink);
+  font: 11px/1.7 "Geist Mono", monospace;
+  white-space: pre;
+}
+
+.conflict-common .conflict-line {
+  color: var(--ink-muted);
+}
+
+.conflict-no-newline {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.conflict-block {
+  margin: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-window);
+}
+
+.conflict-block-undecided {
+  border-color: var(--status-conflicting);
+}
+
+.conflict-block > header strong {
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.conflict-block-state {
+  margin-right: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.conflict-block-undecided .conflict-block-state {
+  color: var(--status-conflicting);
+}
+
+.conflict-block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.conflict-block-actions [aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.conflict-block-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.conflict-side {
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.conflict-side + .conflict-side {
+  border-left: 1px solid var(--border);
+}
+
+.conflict-side h4 {
+  margin: 0;
+  padding: 4px 10px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.conflict-side-current .conflict-pick {
+  background: var(--diff-removed);
+}
+
+.conflict-side-incoming .conflict-pick {
+  background: var(--diff-added);
+}
+
+.conflict-pick {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.conflict-pick input {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.conflict-pick:has(input:checked) {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.conflict-empty-side {
+  margin: 0;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.conflict-result {
+  border-top: 1px solid var(--border);
+}
+
+.conflict-result > header span {
+  margin-right: auto;
+  font-size: 11px;
+}
+
+.conflict-preview-lines {
+  max-height: 360px;
+  overflow: auto;
+  padding: 8px 0;
+  background: var(--surface-window);
+  counter-reset: result-line;
+}
+
+.conflict-preview-lines > .conflict-line::before {
+  display: inline-block;
+  width: 5ch;
+  margin-right: 10px;
+  color: var(--ink-muted);
+  content: counter(result-line);
+  counter-increment: result-line;
+  text-align: right;
+}
+
+.conflict-preview-lines > .conflict-undecided::before {
+  content: "";
+}
+
+.conflict-kept {
+  background: var(--accent-soft);
+}
+
+.conflict-undecided {
+  color: var(--status-conflicting);
+  font-style: italic;
+}
+
+.conflict-edit {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 260px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0 0 8px 8px;
+  color: var(--ink);
+  background: var(--surface-window);
+  font: 11px/1.7 "Geist Mono", monospace;
+  resize: vertical;
+  tab-size: 4;
+}
+
+.conflict-edit:focus-visible,
+.conflict-preview-lines:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.conflict-confirm p {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
 .file-diff-patch {
   min-height: 0;
   flex: 1;
@@ -523,10 +761,6 @@
   font: 11px/1.55 "Geist Mono", monospace;
   tab-size: 4;
   white-space: pre;
-}
-
-.file-diff-other {
-  margin-left: auto;
 }
 
 .file-diff-error,
@@ -633,11 +867,11 @@
 }
 
 .diff-added {
-  background: color-mix(in srgb, var(--success) 14%, transparent);
+  background: var(--diff-added);
 }
 
 .diff-removed {
-  background: color-mix(in srgb, var(--error) 14%, transparent);
+  background: var(--diff-removed);
 }
 
 .diff-line-selected {
@@ -706,20 +940,29 @@
 
 .status-pane li {
   display: flex;
+  flex-wrap: wrap; /* in a narrow column the actions go under the path instead of hiding it */
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
   padding: 5px 0;
   border-top: 1px solid var(--border);
 }
 
 .status-pane code {
+  flex: 1 1 48px;
   min-width: 0;
   overflow: hidden;
   color: var(--ink);
   font: 11px "Geist Mono", monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.status-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .status-action {
@@ -732,6 +975,10 @@
   font: inherit;
   font-size: 10px;
   cursor: pointer;
+}
+
+.status-action svg {
+  display: block;
 }
 
 .status-action:hover:not(:disabled) {
@@ -760,7 +1007,9 @@
 }
 
 .status-added { color: var(--success); }
-.status-removed, .status-conflicting { color: var(--error); }
+.status-modified { color: var(--status-modified); }
+.status-removed { color: var(--status-removed); }
+.status-conflicting { color: var(--status-conflicting); }
 
 .status-pane .muted {
   margin: 0;
@@ -927,5 +1176,54 @@
 
 .diff-toolbar p {
   margin: 0;
+  font-size: 12px;
+}
+
+.titlebar-button {
+  min-height: 26px;
+  flex: none;
+  margin-left: 12px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.theme-dialog {
+  width: min(560px, calc(100% - 48px));
+}
+
+.dialog select,
+.theme-dialog textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--surface-window);
+  font: inherit;
+}
+
+.theme-dialog textarea {
+  min-height: 220px;
+  resize: vertical;
+  font: 11px/1.5 "Geist Mono", monospace;
+}
+
+.dialog select:focus-visible,
+.theme-dialog textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-hint,
+.theme-dialog [role="alert"] p,
+.theme-dialog [role="status"] p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.theme-dialog ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
   font-size: 12px;
 }

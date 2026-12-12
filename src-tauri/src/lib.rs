@@ -14,6 +14,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tauri::Manager;
+
+mod conflict_blocks;
+mod conflict_side;
+mod reveal;
+mod settings;
 
 const MAX_GIT_STDOUT_BYTES: usize = 512 * 1024;
 const MAX_GIT_STDERR_BYTES: usize = 16 * 1024;
@@ -183,7 +189,7 @@ struct FileDiff {
     current: Option<ConflictVersion>,
     incoming: Option<ConflictVersion>,
     /// The diff header up to the first `@@` (full blob ids and modes); `apply_diff_selection` refuses a selection made
-    /// on another one. `None` for binary and conflict diffs.
+    /// on another one. For a conflict, the token `resolve_conflict_file` checks (GM-81). `None` for binary diffs.
     snapshot: Option<String>,
     /// Only for `Text` diffs; empty when Git printed something the parser does not take (a type change).
     hunks: Vec<Hunk>,
@@ -746,13 +752,6 @@ fn git_path_os_string(path_bytes: &[u8]) -> Result<OsString, String> {
     }
 }
 
-/// `git -C path args <path_bytes>`, failing like `run_ok`.
-fn git_on_path(path: &Path, args: &[&str], path_bytes: &[u8]) -> Result<Output, String> {
-    let mut command = git_in(path, args);
-    command.arg(git_path_os_string(path_bytes)?);
-    execute_ok(command, Collect::default())
-}
-
 fn is_gitlink(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
     Ok(conflict_stages(path, path_bytes)?
         .values()
@@ -761,11 +760,24 @@ fn is_gitlink(path: &Path, path_bytes: &[u8]) -> Result<bool, String> {
 
 /// The index entries of `path_bytes` by stage (only stage 0 when it is not in conflict).
 fn conflict_stages(path: &Path, path_bytes: &[u8]) -> Result<BTreeMap<u8, ConflictStage>, String> {
-    let index = git_on_path(
+    index_stages(path, path_bytes, None)
+}
+
+/// `conflict_stages` of the index file `index` (`GIT_INDEX_FILE`), or of the repository's index.
+fn index_stages(
+    path: &Path,
+    path_bytes: &[u8],
+    index: Option<&Path>,
+) -> Result<BTreeMap<u8, ConflictStage>, String> {
+    let mut command = git_in(
         path,
         &["--literal-pathspecs", "ls-files", "--stage", "-z", "--"],
-        path_bytes,
-    )?;
+    );
+    command.arg(git_path_os_string(path_bytes)?);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let index = execute_ok(command, Collect::default())?;
     let mut stages = BTreeMap::new();
     for record in index.stdout.split(|byte| *byte == 0) {
         let Some(separator) = record.iter().position(|byte| *byte == b'\t') else {
@@ -811,56 +823,36 @@ fn has_conflict_stages(stages: &BTreeMap<u8, ConflictStage>) -> bool {
     stages.keys().any(|stage| *stage > 0)
 }
 
+/// Tests: keeps a side on the conflict as it reads now (the page sends the token of the diff it showed).
+#[cfg(test)]
 fn resolve_conflict_side(
     path: &Path,
     path_bytes: &[u8],
     side: ConflictSide,
 ) -> Result<RepositoryStatus, String> {
-    check_git_path(path_bytes)?;
-    let status = repository_status(path)?;
-    let stages = conflict_stages(path, path_bytes)?;
-    // A both-deleted (DD) conflict only has the base stage; resolving it removes the path.
-    if !has_conflict_stages(&stages)
-        || !status
-            .unstaged
-            .iter()
-            .any(|entry| entry.kind == StatusKind::Conflicting && entry.path_bytes == path_bytes)
-    {
-        return Err("The selected file is no longer in conflict".to_owned());
+    let token = conflict_side::token(path, path_bytes)?;
+    conflict_side::keep_side(path, path_bytes, side, &token)
+}
+
+/// A blob's bytes, `None` when larger than `MAX_GIT_STDOUT_BYTES` (Git is stopped there).
+fn read_blob(path: &Path, object_id: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let object_id = std::str::from_utf8(object_id)
+        .map_err(|_| "Git returned an invalid object ID".to_owned())?;
+    let (output, truncated) = execute(
+        git_in(path, &["cat-file", "blob", object_id]),
+        Collect {
+            allow_truncated_stdout: true,
+            kill_on_truncated_stdout: true,
+            ..Collect::default()
+        },
+    )?;
+    if truncated {
+        return Ok(None);
     }
-    let stage = match side {
-        ConflictSide::Current => 2,
-        ConflictSide::Incoming => 3,
-    };
-    // shortcut: Git CLI has no conditional index transaction; the stages are checked again after each write.
-    let expected = stages.get(&stage).cloned();
-    let args = match (&expected, side) {
-        (Some(_), ConflictSide::Current) => ["--literal-pathspecs", "checkout", "--ours", "--"],
-        (Some(_), ConflictSide::Incoming) => ["--literal-pathspecs", "checkout", "--theirs", "--"],
-        (None, _) => ["--literal-pathspecs", "rm", "--force", "--"],
-    };
-    git_on_path(path, &args, path_bytes)?;
-    if let Some(expected) = expected {
-        if conflict_stages(path, path_bytes)?.get(&stage) != Some(&expected) {
-            return Err("Conflict changed while resolving; review the file again".to_owned());
-        }
-        git_on_path(path, &["--literal-pathspecs", "add", "--"], path_bytes)?;
-        let current_stages = conflict_stages(path, path_bytes)?;
-        if current_stages.len() != 1 || current_stages.get(&0) != Some(&expected) {
-            return Err("File changed while resolving; review its staged content".to_owned());
-        }
-    } else if !conflict_stages(path, path_bytes)?.is_empty() {
-        return Err("Index changed while resolving; review the file again".to_owned());
+    if !output.status.success() {
+        return Err(stderr_text(&output));
     }
-    let status = repository_status(path)?;
-    if status
-        .unstaged
-        .iter()
-        .any(|entry| entry.path_bytes == path_bytes)
-    {
-        return Err("Worktree changed while resolving; review the file again".to_owned());
-    }
-    Ok(status)
+    Ok(Some(output.stdout))
 }
 
 fn conflict_versions(
@@ -875,7 +867,7 @@ fn conflict_versions(
         kind,
         content: None,
     };
-    let version = |stage: Option<&ConflictStage>| {
+    let version = |stage: Option<&ConflictStage>| -> Result<ConflictVersion, String> {
         let Some(stage) = stage else {
             return Ok(empty(ConflictVersionKind::Deleted));
         };
@@ -887,26 +879,15 @@ fn conflict_versions(
                 content: Some(object_id),
             });
         }
-        let (output, truncated) = execute(
-            git_in(path, &["cat-file", "blob", &object_id]),
-            Collect {
-                allow_truncated_stdout: true,
-                kill_on_truncated_stdout: true,
-                ..Collect::default()
-            },
-        )?;
-        if truncated {
+        let Some(bytes) = read_blob(path, &stage.object_id)? else {
             return Ok(empty(ConflictVersionKind::TooLarge));
-        }
-        if !output.status.success() {
-            return Err(stderr_text(&output));
-        }
-        if output.stdout.contains(&0) {
+        };
+        if bytes.contains(&0) {
             return Ok(empty(ConflictVersionKind::Binary));
         }
         Ok(ConflictVersion {
             kind: ConflictVersionKind::Text,
-            content: Some(String::from_utf8_lossy(&output.stdout).into_owned()),
+            content: Some(String::from_utf8_lossy(&bytes).into_owned()),
         })
     };
     Ok((version(stages.get(&2))?, version(stages.get(&3))?))
@@ -930,7 +911,8 @@ fn file_diff(path: &Path, path_bytes: &[u8], group: StatusGroup) -> Result<FileD
             patch: None,
             current: Some(current),
             incoming: Some(incoming),
-            snapshot: None,
+            // Without a token (the file cannot be read) the sides are still shown; Keep is disabled.
+            snapshot: conflict_side::token(path, path_bytes).ok(),
             hunks: Vec::new(),
         });
     }
@@ -1398,7 +1380,7 @@ fn validate_graph_state(state: &GraphState) -> Result<(), String> {
     if state.len() > MAX_GRAPH_LANES
         || state
             .iter()
-            .any(|(lane, hash)| *lane >= MAX_GRAPH_LANES || !is_commit_id(hash))
+            .any(|(lane, hash)| *lane >= MAX_GRAPH_LANES || !is_object_id(hash))
     {
         return Err("Invalid commit graph cursor".to_owned());
     }
@@ -1932,7 +1914,7 @@ fn history_refs(path: &Path, head: Option<&str>) -> Result<HistoryRefs, String> 
         } else {
             continue;
         };
-        if is_commit_id(tip) {
+        if is_object_id(tip) {
             tips.insert(tip.to_owned());
             let refname = fields[4];
             let (kind, name) = if let Some(name) = refname.strip_prefix("refs/heads/") {
@@ -1958,7 +1940,7 @@ fn history_refs(path: &Path, head: Option<&str>) -> Result<HistoryRefs, String> 
     })
 }
 
-fn is_commit_id(value: &str) -> bool {
+fn is_object_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -1972,9 +1954,9 @@ fn commit_page(
         return Ok(page_commits(Vec::new(), graph_state));
     }
     let known_tips: BTreeSet<&str> = history_refs.tips.iter().map(String::as_str).collect();
-    if history_refs.tips.iter().any(|tip| !is_commit_id(tip))
+    if history_refs.tips.iter().any(|tip| !is_object_id(tip))
         || history_refs.references.iter().any(|reference| {
-            !is_commit_id(&reference.id)
+            !is_object_id(&reference.id)
                 || reference.name.is_empty()
                 || reference.name.len() > 1024
                 || reference.name.chars().any(char::is_control)
@@ -2232,18 +2214,60 @@ async fn get_file_diff(
 }
 
 #[tauri::command]
+/// Keeps one side of a conflicting file and stages it, unless the conflict no longer reads as it did for `token`
+/// (the conflict diff's `snapshot`); what stood at the path is moved to the backup folder first (GM-81).
 async fn resolve_conflict_file(
     state: tauri::State<'_, AppState>,
     path: String,
     path_bytes: Vec<u8>,
     side: ConflictSide,
+    token: String,
 ) -> Result<RepositoryStatus, String> {
     in_open_repository(
         state,
         path,
         true,
         "Could not resolve conflict",
-        move |root| resolve_conflict_side(root, &path_bytes, side),
+        move |root| conflict_side::keep_side(root, &path_bytes, side, &token),
+    )
+    .await
+}
+
+/// Reads a conflicting file as common lines and conflict blocks, with the snapshot token `apply_conflict_blocks` checks
+/// (GM-80). Writes nothing.
+#[tauri::command]
+async fn get_conflict_blocks(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+) -> Result<conflict_blocks::ConflictBlocks, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not read the conflict",
+        move |root| conflict_blocks::conflict_blocks(root, &path_bytes),
+    )
+    .await
+}
+
+/// Writes a block or hand-edited resolution, and with `stage` stages it, unless the conflict no longer reads as it did
+/// for `token`; Rust rebuilds the content from the index stages (GM-80).
+#[tauri::command]
+async fn apply_conflict_blocks(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+    token: String,
+    resolution: conflict_blocks::Resolution,
+    stage: bool,
+) -> Result<RepositoryStatus, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not write the resolution",
+        move |root| conflict_blocks::apply(root, &path_bytes, &token, &resolution, stage),
     )
     .await
 }
@@ -2312,6 +2336,47 @@ async fn load_more_commits(
     .await
 }
 
+/// Shows a status path of the open repository in the system file manager (GM-78). Never runs Git on the path or
+/// writes anything; see `reveal.rs`.
+#[tauri::command]
+async fn reveal_in_file_manager(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    path_bytes: Vec<u8>,
+) -> Result<reveal::Revealed, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not show the file in the file explorer",
+        move |root| reveal::reveal(root, &path_bytes, reveal::launch),
+    )
+    .await
+}
+
+fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not locate the settings folder: {error}"))
+}
+
+// File I/O (`sync_all`, rename) and the save lock run off the async runtime, as every other blocking command.
+#[tauri::command]
+async fn load_settings(app: tauri::AppHandle) -> Result<settings::LoadedSettings, String> {
+    let dir = settings_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || settings::load(&dir))
+        .await
+        .map_err(|error| format!("Could not load settings: {error}"))
+}
+
+#[tauri::command]
+async fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<(), String> {
+    let dir = settings_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || settings::save(&dir, &settings))
+        .await
+        .map_err(|error| format!("Could not save settings: {error}"))?
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2326,9 +2391,14 @@ pub fn run() {
             commit_repository,
             get_file_diff,
             resolve_conflict_file,
+            get_conflict_blocks,
+            apply_conflict_blocks,
             stage_status_entry,
             unstage_status_entry,
-            apply_diff_selection
+            apply_diff_selection,
+            reveal_in_file_manager,
+            load_settings,
+            save_settings
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GitMiro");
@@ -2340,7 +2410,7 @@ mod tests {
         COMMIT_PAGE_SIZE, Commit, CommitIdentity, ConflictSide, ConflictVersionKind, FileDiffKind,
         GraphState, MAX_GIT_STDOUT_BYTES, StatusGroup, StatusKind, commit_changes,
         commit_message_metadata, commit_page, current_branch, file_diff, history_head,
-        history_refs, is_commit_id, is_gitlink, page_commits, parse_commits, parse_status,
+        history_refs, is_gitlink, is_object_id, page_commits, parse_commits, parse_status,
         read_capped, repository_root, repository_status, resolve_conflict_side, stage_status_path,
         unstage_status_path, validate_graph_state, write_commit_message,
     };
@@ -3052,10 +3122,10 @@ u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\0\
 
     #[test]
     fn pagination_only_accepts_full_commit_ids() {
-        assert!(is_commit_id(&"a".repeat(40)));
-        assert!(is_commit_id(&"a".repeat(64)));
-        assert!(!is_commit_id("HEAD~1"));
-        assert!(!is_commit_id(&"g".repeat(40)));
+        assert!(is_object_id(&"a".repeat(40)));
+        assert!(is_object_id(&"a".repeat(64)));
+        assert!(!is_object_id("HEAD~1"));
+        assert!(!is_object_id(&"g".repeat(40)));
     }
 
     #[test]
@@ -3307,7 +3377,7 @@ mod regression_tests {
             repo
         }
 
-        fn run(&self, args: &[&str]) -> Output {
+        pub(super) fn run(&self, args: &[&str]) -> Output {
             git_command()
                 .arg("-C")
                 .arg(&self.path)
@@ -3320,7 +3390,7 @@ mod regression_tests {
             git_in(&self.path, args)
         }
 
-        fn text(&self, args: &[&str]) -> String {
+        pub(super) fn text(&self, args: &[&str]) -> String {
             String::from_utf8(self.git(args).stdout)
                 .unwrap()
                 .trim()
@@ -4138,10 +4208,15 @@ mod clone_tests {
         fs::create_dir(&source).unwrap();
         let destination = temp.0.join("clone");
 
-        let error = clone(source.to_str().unwrap(), &destination).unwrap_err();
+        let source = source.to_str().unwrap();
+        let error = clone(source, &destination).unwrap_err();
 
+        // Git words it by the path's form, not by version: a path with a ':' (a Windows drive) goes through the
+        // transport ("does not appear to be a git repository"), any other one is refused first ("repository '<path>'
+        // does not exist": Unix paths, and relative paths on Windows; Git 2.43 and 2.51 alike). GM-81 compatibility fix.
         assert!(
-            error.contains("does not appear to be a git repository"),
+            error.contains("does not appear to be a git repository")
+                || error.contains(&format!("repository '{source}' does not exist")),
             "{error}"
         );
         assert!(!destination.exists());

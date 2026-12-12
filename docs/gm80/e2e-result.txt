@@ -1,0 +1,64 @@
+PASS  fixture repository opens with four conflicts
+PASS  conflict opens with its blocks
+PASS  whole-side Keep buttons are kept
+PASS  three blocks, none decided (role=status)
+PASS  Apply is disabled while blocks are undecided
+PASS  Enter keeps the current side of block 1
+PASS  Tab moves to the next choice of the block
+PASS  Space on a line keeps that incoming line of block 3
+PASS  all blocks resolved (role=status)
+PASS  preview follows the choices  -> alpha|beta (current)|gamma|delta|epsilon|zeta (incoming)|zeta (current)|eta|theta|iota|kappa (incoming)
+PASS  choosing wrote nothing (file, stages, no lock)
+PASS  Neither is a decision that removes both sides
+PASS  Edit result focuses the text area
+PASS  block choices are locked while editing
+PASS  a conflict marker is refused (role=alert) and Apply disabled
+PASS  Discard edits returns to the block choices, focus on Edit result
+PASS  editing wrote nothing
+PASS  confirmation opens on Cancel
+PASS  Escape closes it, focus back on Apply, nothing written
+PASS  activity announces the staged resolution
+PASS  file holds the edited result
+PASS  index holds it as the only stage
+PASS  status lists it as staged
+PASS  focus moves to the commit message
+PASS  other conflict and neighbour untouched
+PASS  no index.lock left
+PASS  second conflict opens
+PASS  the write is refused with an alert
+PASS  the external edit is kept and nothing staged
+PASS  a refused write makes no backup
+PASS  focus moves to Reload conflict
+PASS  choices are kept after the refusal
+PASS  reload keeps the choices of identical blocks
+PASS  reload focuses the resolver heading
+PASS  Write file only writes the file
+PASS  Write file only stages nothing (stages 1, 2, 3 kept)
+PASS  the file is still listed as conflicting
+PASS  Write file only backed up the external edit exactly
+PASS  third conflict opens
+PASS  dark: theme saved
+PASS  dark: the resolver keeps its choices
+PASS  dark_blue: theme saved
+PASS  dark_blue: the resolver keeps its choices
+PASS  custom: theme saved
+PASS  custom: the resolver keeps its choices
+PASS  second.txt still untouched
+PASS  hand-edited file is still as edited
+PASS  hand-edited conflict opens
+PASS  two blocks from the index stages, whatever the file holds
+PASS  choosing by keyboard wrote nothing
+PASS  confirmation opens on Cancel and mentions the backup
+PASS  Tab reaches Write and stage
+PASS  activity says the previous content is backed up
+PASS  file holds the chosen blocks
+PASS  index holds them as the only stage
+PASS  one backup of edited.txt, write-and-stage
+PASS  restored bytes equal the hand-edited file byte for byte  -> 111 bytes
+PASS  the file still holds what GitMiro wrote (safe to put the backup back)
+PASS  no backup in Git status or the index
+PASS  no backup in the status lists
+PASS  status lists edited.txt as staged
+PASS  no index.lock left after the backup
+
+62/62 passed

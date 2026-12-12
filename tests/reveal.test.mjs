@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { revealMessage } from "../src/reveal.ts";
+
+test("each outcome gets its own status message", () => {
+  assert.equal(revealMessage("a.txt", "selected"), "Showing a.txt in the file explorer");
+  assert.equal(revealMessage("gone.txt", "missing"), "gone.txt is not on disk; opened its closest existing folder");
+  assert.equal(
+    revealMessage("a.txt", "folderOnly"),
+    "Opened the closest folder of a.txt; it could not be selected",
+  );
+});
