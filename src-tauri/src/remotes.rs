@@ -279,6 +279,40 @@ pub(crate) fn effective_urls(root: &Path, name: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
+/// Resolve the single push destination, refusing a second insteadOf rewrite on direct use.
+/// The returned URL is secret and must never be serialized or logged without redaction.
+pub(crate) fn checked_push_url(root: &Path, state: &State, name: &str) -> Result<String, String> {
+    find(state, name)?;
+    let output = execute_ok(
+        git_in(root, &["remote", "get-url", "--push", "--all", "--", name]),
+        Collect::default(),
+    )
+    .map_err(|_| "Could not resolve the push destination".to_owned())?;
+    let text = std::str::from_utf8(&output.stdout)
+        .map_err(|_| "The push destination is not UTF-8".to_owned())?;
+    let urls: Vec<_> = text.lines().collect();
+    if urls.len() != 1 {
+        return Err("The remote must have exactly one push destination".to_owned());
+    }
+    let url = urls[0];
+    crate::fetch::check_fetch_url(url)
+        .map_err(|_| "The push destination uses an unsafe URL or transport".to_owned())?;
+    if state.entries.iter().any(|entry| {
+        entry.key.starts_with("url.")
+            && entry.key.ends_with(".insteadof")
+            && entry
+                .value
+                .as_ref()
+                .is_some_and(|prefix| url.starts_with(prefix))
+    }) {
+        return Err(
+            "The push URL would be rewritten again when queried; the destination is ambiguous"
+                .to_owned(),
+        );
+    }
+    Ok(url.to_owned())
+}
+
 pub(crate) fn namespace(name: &str) -> String {
     format!("refs/remotes/{name}/")
 }

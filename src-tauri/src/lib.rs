@@ -21,6 +21,7 @@ mod conflict_blocks;
 mod conflict_side;
 mod fetch;
 mod pull;
+mod push;
 mod remotes;
 mod reveal;
 mod settings;
@@ -2664,6 +2665,24 @@ async fn pull_preview(
     in_open_repository(state, path, false, "Could not read the pull", pull::preview).await
 }
 
+/// Local preparation only; this does not query or change the remote.
+#[tauri::command]
+async fn push_local_preview(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    remote: String,
+    destination: String,
+) -> Result<push::LocalPreview, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not prepare the push",
+        move |root| push::local_preview(root, &remote, &destination),
+    )
+    .await
+}
+
 /// Pulls the current branch `refname` (still at `expected_id`) fast-forward only, after fetching its upstream's remote
 /// (GM-97). `upstream_id` is the upstream id the dialog showed: when the fetch brings another one, nothing is merged
 /// and the report (`needs_confirmation`) is the new preview for `confirm_pull`. `operation_id` tags the
@@ -2865,6 +2884,7 @@ pub fn run() {
             fetch_remotes,
             cancel_fetch,
             pull_preview,
+            push_local_preview,
             pull_branch,
             confirm_pull,
             load_settings,
