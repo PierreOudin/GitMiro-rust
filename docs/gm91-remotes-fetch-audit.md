@@ -305,3 +305,28 @@ for T5.4.2 to T5.4.5. GM-91 itself stays closed.
    `git config`, `git for-each-ref`, `git check-ref-format`, `git hash-object` and `git remote add/set-url/remove/
    get-url`, none of which contacts a remote; `git remote remove` deletes refs, so it runs the repository's
    `reference-transaction` hook if one exists, as any ref change does.
+
+## 9. GM-92 closing checks (13 December 2026)
+
+Two targeted checks asked by the owner before GM-92 was closed; probes in `docs/gm93/probe-fetch.sh` (outputs
+`probe-result-windows.txt`, Git 2.51.0.windows.1, and `probe-result-wsl.txt`, Git 2.43.0).
+
+1. **URLs rewritten by `insteadOf` in messages.** Git prints the URL it contacted after the rewrite, without its
+   user-info but **with its query string and fragment** (probe 9: `unable to access
+   'http://127.0.0.1:9/r.git?k=s3cr3t#s3cr3t/'`). Such a string matches no stored value, so replacing known URLs
+   could not hide it, and `redact_url_credentials` only hides user-info. Fixed: messages now mask the user-info, query
+   string and fragment of **every** `scheme://` URL they contain (a URL ends at a blank or a quote), after replacing
+   the known raw values, which now include the rewritten URLs and the `url.<base>` settings. The known limit of 5.7
+   (query string not masked) no longer applies to remotes. Clone messages (`run_clone`, US4) still only hide user-info.
+2. **Existing remote names Git accepts but GitMiro does not create.**
+   - Leading `-`: harmless, every call puts `--` before the name; list, edit and remove work (tested).
+   - `/`: kept usable when no namespace overlaps (5.1, 8.2, 8.3); overlap checks ignore case, so `o` and `O` collide.
+   - Not a folder name on Windows (`"`, `<`, `>`, `|`, a part ending with `.` or a space, `nul`, `con.x`, `com1`):
+     Git for Windows refuses to write their refs (`cannot lock ref ... unable to create directory`, and `Invalid
+     argument` for a trailing dot); with `--atomic` nothing is written, and `git remote remove a.` did not touch the
+     refs of `a`. GitMiro now refuses such names on add, and refuses fetch (and prune) for existing ones on every
+     platform, as the same repository may be used on Windows; their URLs can still be edited and they can be removed.
+   - A remote with a refspec but **no URL**: `git fetch -- <name>` reads the name as a local path relative to the
+     working tree and fetches from it (probe 8). Fetch is refused for it (GM-93).
+   - An invalid refspec in **another** remote (`refs/remotes/b d/*`) makes every `git fetch` fail (probe 10): reported
+     as Git's error, nothing written.

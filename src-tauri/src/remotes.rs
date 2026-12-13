@@ -99,6 +99,8 @@ struct State {
     entries: Vec<Entry>,
     refs: Vec<RemoteRef>,
     raw: Vec<Raw>,
+    /// What `url.<base>.insteadOf` rewrites `raw` URLs to, unredacted: Git prints these in its errors.
+    effective: Vec<String>,
     remotes: Remotes,
 }
 
@@ -152,12 +154,14 @@ fn read(root: &Path) -> Result<State, String> {
     let raw = raw_remotes(&entries);
     let rewrites = entries.iter().any(|entry| entry.key.starts_with("url."));
     let mut remotes = Vec::new();
+    let mut all_effective = Vec::new();
     for remote in &raw {
         let effective = if rewrites && !remote.urls.is_empty() {
             Some(effective_urls(root, &remote.name)?).filter(|urls| *urls != remote.urls)
         } else {
             None
         };
+        all_effective.extend(effective.iter().flatten().cloned());
         remotes.push(describe(remote, &raw, &entries, &refs, effective));
     }
     let mut snapshot = all;
@@ -174,6 +178,7 @@ fn read(root: &Path) -> Result<State, String> {
         entries,
         refs,
         raw,
+        effective: all_effective,
     })
 }
 
@@ -488,6 +493,12 @@ fn describe(
         .refspecs
         .is_empty()
         .then(|| "it has no fetch refspec, so a fetch would update nothing".to_owned());
+    let unportable = (!portable(name)).then(|| {
+        format!(
+            "its name cannot be a folder name on Windows, where {space} is stored, so Git for Windows cannot write \
+             its refs; rename it with Git"
+        )
+    });
     let (goes, kept) = removed_settings(name, entries);
     let prune =
         last(entries, &format!("remote.{name}.prune")).or_else(|| last(entries, "fetch.prune"));
@@ -504,7 +515,10 @@ fn describe(
             .cloned()
             .collect(),
         collides_with,
-        fetch_blocked: empty.or(outside.clone()).or(collision.clone()),
+        fetch_blocked: empty
+            .or(unportable)
+            .or(outside.clone())
+            .or(collision.clone()),
         edit_blocked: elsewhere.clone().or(several),
         remove_blocked: elsewhere.or(outside).or(collision),
         removal: Removal {
@@ -530,8 +544,10 @@ pub(crate) fn redact(url: &str) -> String {
     }
 }
 
-/// `text` with every raw URL in `secrets` replaced by its redacted form, then every user-info hidden.
-fn redact_text(text: &str, secrets: &[String]) -> String {
+/// `text` with every raw URL in `secrets` replaced by its redacted form, then the user-info, query string and fragment
+/// of every other `scheme://` URL in it masked: Git prints the URLs it contacted, after `insteadOf` rewrites and without
+/// their user-info, so they need not match a stored value.
+pub(crate) fn redact_text(text: &str, secrets: &[String]) -> String {
     let mut secrets: Vec<_> = secrets
         .iter()
         .filter(|secret| redact(secret) != **secret)
@@ -541,15 +557,43 @@ fn redact_text(text: &str, secrets: &[String]) -> String {
     for secret in secrets {
         text = text.replace(secret.as_str(), &redact(secret));
     }
-    redact_url_credentials(&text)
+    let text = redact_url_credentials(&text);
+    // A URL in a message ends at a blank or a quote (Git quotes it with ').
+    let mut masked = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(index) = rest.find("://") {
+        let (before, after) = rest.split_at(index + 3);
+        masked.push_str(before);
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
+            .unwrap_or(after.len());
+        match after[..end].find(['?', '#']) {
+            Some(at) => {
+                masked.push_str(&after[..=at]);
+                masked.push_str("***");
+            }
+            None => masked.push_str(&after[..end]),
+        }
+        rest = &after[end..];
+    }
+    masked.push_str(rest);
+    masked
 }
 
+/// Every URL the remotes' config names or Git may print for them: stored URLs, their `insteadOf` rewrites, the
+/// `url.<base>` settings, and `inputs`.
 fn secrets(state: &State, inputs: &[&str]) -> Vec<String> {
+    let rewrites = state.entries.iter().filter_map(|entry| {
+        let (base, _) = entry.key.strip_prefix("url.")?.rsplit_once('.')?;
+        Some([Some(base.to_owned()), entry.value.clone()])
+    });
     state
         .raw
         .iter()
         .flat_map(|remote| remote.urls.iter().chain(&remote.push_urls))
+        .chain(&state.effective)
         .cloned()
+        .chain(rewrites.flatten().flatten())
         .chain(inputs.iter().map(|input| (*input).to_owned()))
         .collect()
 }
@@ -595,6 +639,7 @@ fn check_new_name(root: &Path, name: &str, state: &State) -> Result<(), String> 
         || name.starts_with('-')
         || name.contains('/')
         || name.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !portable(name)
     {
         return invalid();
     }
@@ -657,6 +702,30 @@ fn check_new_name(root: &Path, name: &str, state: &State) -> Result<(), String> 
         ));
     }
     Ok(())
+}
+
+/// Whether every `/`-separated part of `name` can be a folder name on Windows, where `refs/remotes/<name>/` is stored:
+/// none of `<>:"|?*\`, no trailing dot or space, no device name (`nul`, `con.x`, `com1`). Git for Windows refuses
+/// to write such refs (`cannot lock ref`), and the same repository may be used on Windows.
+fn portable(name: &str) -> bool {
+    name.split('/').all(|part| {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_lowercase();
+        let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+            || (stem.len() == 4
+                && (stem.starts_with("com") || stem.starts_with("lpt"))
+                && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+        !part.is_empty()
+            && !part.ends_with(['.', ' '])
+            && !part
+                .chars()
+                .any(|c| c.is_control() || r#"<>:"|?*\"#.contains(c))
+            && !device
+    })
 }
 
 fn default_refspec(name: &str) -> String {

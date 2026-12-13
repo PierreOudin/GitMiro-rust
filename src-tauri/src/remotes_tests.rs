@@ -3,8 +3,8 @@
 //! (`branches::tests::refused`); every mutation that succeeds also keeps local branches, tags, the index and the
 //! working tree.
 use super::{
-    Entry, Raw, Remote, Remotes, add, capture, collide, label_own, list, redact, remove,
-    stays_inside, tracked, update,
+    Entry, Raw, Remote, Remotes, add, capture, collide, label_own, list, portable, read, redact,
+    redact_text, remove, secrets, stays_inside, tracked, update,
 };
 use crate::branches::tests::refused;
 use crate::conflict_blocks::tests::{State, state, with_fault};
@@ -381,6 +381,15 @@ fn refuses_invalid_names_and_urls() {
         "a:b",
         "a~b",
         "@{u}",
+        // Valid for Git, but not a folder name on Windows.
+        "x\"q",
+        "a<b",
+        "a|b",
+        "a.",
+        "nul",
+        "Con.txt",
+        "com1",
+        "lpt9.x",
     ] {
         let error = refused(&repo, || add(&repo.path, &token, name, url, None).map(drop));
         assert!(
@@ -434,7 +443,7 @@ fn refuses_invalid_names_and_urls() {
 #[test]
 fn keeps_shell_syntax_literal() {
     let repo = repo_with_work();
-    let name = "x$(touch${IFS}pwned);\"q`id`";
+    let name = "x$(touch${IFS}pwned);'q`id`&";
     let url = "https://example.invalid/$(touch pwned)/r.git;touch pwned";
     let remotes = ok(add(&repo.path, &token(&repo), name, url, None));
     assert_eq!(remote(&remotes, name).urls, [url]);
@@ -1148,4 +1157,147 @@ fn tells_included_entries_from_the_repository_config() {
     ];
     let scopes: Vec<_> = label_own(all, &own).into_iter().map(|e| e.scope).collect();
     assert_eq!(scopes, ["global", "local", "included", "local"]);
+}
+
+#[test]
+fn masks_the_urls_git_prints_after_an_insteadof_rewrite() {
+    let repo = repo_with_work();
+    // A common way to hand Git a token: rewrite the URL the remote names into one that carries it.
+    let target = format!("http://tok:{SECRET}-u@127.0.0.1:9/r.git?k={SECRET}-q#{SECRET}-f");
+    repo.git(&[
+        "config",
+        &format!("url.{target}.insteadOf"),
+        "https://example.invalid/r",
+    ]);
+    repo.git(&["remote", "add", "rw", "https://example.invalid/r.git"]);
+
+    let remotes = list(&repo.path).unwrap();
+    assert!(!format!("{remotes:?}").contains(SECRET), "{remotes:?}");
+    assert_eq!(
+        remote(&remotes, "rw").effective_urls.as_deref(),
+        Some(&["http://***@127.0.0.1:9/r.git?***".to_owned()][..])
+    );
+    // What Git 2.43 and 2.51 print (docs/gm93 probe 9): the rewritten URL, user-info stripped, query and fragment kept,
+    // with a trailing slash. It matches no stored value, so every URL in a message is masked whatever its origin.
+    let state = read(&repo.path).unwrap();
+    let known = secrets(&state, &[]);
+    assert!(known.iter().any(|url| url.contains(SECRET)), "{known:?}");
+    for message in [
+        format!(
+            "fatal: unable to access 'http://127.0.0.1:9/r.git?k={SECRET}-q#{SECRET}-f.git/': Failed to connect"
+        ),
+        format!("fatal: unable to access \"{target}\": refused"),
+        format!("warning: redirecting to https://other.invalid/r.git?k={SECRET}\nnext line"),
+        format!("{target} and http://h/x#{SECRET}"),
+    ] {
+        let masked = redact_text(&message, &known);
+        assert!(!masked.contains(SECRET), "{masked}");
+        assert!(masked.contains("://"), "{masked}");
+    }
+    assert_eq!(
+        redact_text(
+            "unable to access 'https://h/r.git?t=1/': x; see https://h/doc",
+            &[]
+        ),
+        "unable to access 'https://h/r.git?***': x; see https://h/doc"
+    );
+}
+
+#[test]
+fn checks_existing_remotes_whose_names_gitmiro_would_not_create() {
+    let repo = repo_with_work();
+    let main = repo.text(&["rev-parse", "main"]);
+    // Written with Git config, as another tool or an older Git could: GitMiro refuses each of these names on add.
+    for name in ["-x", "nul", "x\"q", "a.", "o", "O", "team/a"] {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.url"),
+            "https://example.invalid/r.git",
+        ]);
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.fetch"),
+            &format!("+refs/heads/*:refs/remotes/{name}/*"),
+        ]);
+    }
+    repo.git(&["update-ref", "refs/remotes/-x/main", &main]);
+    let remotes = list(&repo.path).unwrap();
+
+    // A leading `-` is harmless: every Git call puts `--` before the name.
+    let dash = remote(&remotes, "-x");
+    assert_eq!(
+        (
+            &dash.fetch_blocked,
+            &dash.edit_blocked,
+            &dash.remove_blocked
+        ),
+        (&None, &None, &None)
+    );
+    // Not a folder name on Windows: Git for Windows cannot write its refs (docs/gm93), so fetch is refused everywhere;
+    // its URLs can still be edited and it can be removed.
+    for name in ["nul", "x\"q", "a."] {
+        let listed = remote(&remotes, name);
+        assert!(
+            listed
+                .fetch_blocked
+                .as_deref()
+                .unwrap()
+                .contains("folder name on Windows"),
+            "{name}: {listed:?}"
+        );
+        assert!(listed.edit_blocked.is_none() && listed.remove_blocked.is_none());
+    }
+    // Two names one folder on Windows and macOS: each would write the other's refs.
+    assert_eq!(remote(&remotes, "o").collides_with, ["O"]);
+    assert_eq!(remote(&remotes, "O").collides_with, ["o"]);
+    assert!(remote(&remotes, "o").fetch_blocked.is_some());
+    // A `/` whose namespace overlaps nothing stays usable.
+    let nested = remote(&remotes, "team/a");
+    assert!(nested.collides_with.is_empty() && nested.fetch_blocked.is_none());
+
+    let before = kept(&repo);
+    let remotes = ok(update(
+        &repo.path,
+        &remotes.token,
+        "-x",
+        "https://example.invalid/moved.git",
+        None,
+    ));
+    assert_eq!(
+        values(&repo, "remote.-x.url"),
+        ["https://example.invalid/moved.git"]
+    );
+    ok(update(
+        &repo.path,
+        &remotes.token,
+        "x\"q",
+        "https://example.invalid/q.git",
+        None,
+    ));
+    let summary = remove(&repo.path, &token(&repo), "-x").unwrap();
+    assert!(summary.contains("refs/remotes/-x/main"), "{summary}");
+    remove(&repo.path, &token(&repo), "nul").unwrap();
+    let names: Vec<_> = list(&repo.path)
+        .unwrap()
+        .remotes
+        .into_iter()
+        .map(|remote| remote.name)
+        .collect();
+    assert_eq!(names, ["x\"q", "a.", "o", "O", "team/a"]);
+    assert_eq!(kept(&repo), before);
+}
+
+#[test]
+fn tells_names_windows_can_store() {
+    for name in [
+        "origin", "a/b", "été", "x.y", "con-x", "com0", "nullx", "a$(b)",
+    ] {
+        assert!(portable(name), "{name}");
+    }
+    for name in [
+        "nul", "NUL", "aux.x", "a/con", "com1", "LPT3", "a.", "a ", "a/b.", "x\"q", "a<b", "a>b",
+        "a|b", "a?b", "a*b", "a:b", r"a\b", "a\u{1}b", "a//b",
+    ] {
+        assert!(!portable(name), "{name}");
+    }
 }
