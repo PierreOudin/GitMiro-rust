@@ -1,0 +1,241 @@
+git version 2.51.0.windows.1
+
+######## A. git pull --ff-only (approach 1): what repository settings do to it
+== 1 pull.rebase=true, diverged: does --ff-only win or does it rebase?
+hint: Diverging branches can't be fast-forwarded, you need to either:
+hint:
+hint: 	git merge --no-ff
+exit 128
+HEAD unchanged
+== 2 branch.main.rebase=true, diverged
+hint: Diverging branches can't be fast-forwarded, you need to either:
+hint:
+hint: 	git merge --no-ff
+exit 128
+HEAD unchanged
+== 3 pull.ff=false, behind: fast-forward or merge commit?
+exit 0
+HEAD fast-forwarded to the upstream
+== 4 side effects of the fetch inside git pull: tag auto-follow, configured refspec, FETCH_HEAD
+exit 0
+tag t1 created locally: yes
+local branch victim moved by the pull's fetch: yes
+FETCH_HEAD written: yes
+== 5 pull.autostash=true, behind, unstaged change to a file the upstream also changes
+Created autostash: 56b21aa
+Applying autostash resulted in conflicts.
+Your changes are safe in the stash.
+You can run "git stash pop" or "git stash drop" at any time.
+exit 0
+status after: UU f.txt  stashes: 1
+
+######## B. fetch (GM-93 options) then git merge --ff-only <exact oid> (approach 2)
+merge options: merge --ff-only --no-autostash --no-overwrite-ignore --no-verify-signatures --no-edit --quiet
+== 6 behind: fast-forward to the fetched id; what else is written?
+exit 0
+HEAD fast-forwarded to the upstream
+reflog: merge 1a221f2161692255822e5d75297cb00a8ce9a152: Fast-forward | branch reflog: merge 1a221f2161692255822e5d75297cb00a8ce9a152: Fast-forward
+ORIG_HEAD = old HEAD: yes
+< refs/heads/main <id>
+> refs/heads/main <id>
+< HEAD refs/heads/main <id>
+> HEAD refs/heads/main <id>
+> <id> merge <id>: Fast-forward
+< a/f.txt <id>
+> a/f.txt <id>
+== 7 ahead only: merge of the upstream id
+exit 0
+state: unchanged
+== 8 diverged: refused, nothing written?
+hint: Diverging branches can't be fast-forwarded, you need to either:
+hint:
+hint: 	git merge --no-ff
+hint:
+hint: or:
+hint:
+hint: 	git rebase
+hint:
+hint: Disable this message with "git config set advice.diverging false"
+fatal: Not possible to fast-forward, aborting.
+exit 128
+state: unchanged
+== 9 exact id: the upstream moves again (and is fetched) after the id was captured
+exit 0
+HEAD = captured id: yes; tracking ref now newer: yes
+== 10 merge.ff=false, branch.main.mergeOptions=--no-ff, merge.autostash, merge.verifySignatures, pull.rebase
+fatal: Commit 6d4c6e3 does not have a GPG signature.
+[plain] exit 128: HEAD unchanged
+[gitmiro] exit 0: HEAD fast-forwarded to the upstream
+== 11 unstaged change to a file the upstream changes, merge.autostash=true
+error: Your local changes to the following files would be overwritten by merge:
+	f.txt
+Please commit your changes or stash them before you merge.
+exit 1
+state: unchanged
+Created autostash: e697b78
+Applying autostash resulted in conflicts.
+Your changes are safe in the stash.
+without --no-autostash: exit 0, status UU f.txt , HEAD moved, stashes 1
+== 12 unstaged change to a file the upstream does not change
+exit 0: HEAD fast-forwarded to the upstream, status  M g.txt
+== 13 staged change to a file the upstream does not change
+exit 0: HEAD fast-forwarded to the upstream, status M  g.txt
+== 14 untracked file the upstream adds (colliding) / untracked file elsewhere
+error: The following untracked working tree files would be overwritten by merge:
+	new.txt
+Please move or remove them before you merge.
+exit 1
+state: unchanged
+exit 0: HEAD fast-forwarded to the upstream, other.txt kept: local
+== 15 ignored file the upstream adds (ign/x.txt): default merge vs --no-overwrite-ignore
+[plain] exit 0, ign/x.txt now: theirs
+error: The following untracked working tree files would be overwritten by merge:
+	ign/x.txt
+Please move or remove them before you merge.
+[gitmiro] exit 1, ign/x.txt now: precious
+== 16 hooks run by a fast-forward merge (post-merge, reference-transaction)
+exit 0, hooks run:  1 post-merge 7 reference-transaction
+== 17 detached HEAD
+exit 0: HEAD fast-forwarded to the upstream, HEAD: detached, main moved: no
+== 18 unborn branch (repository without commit) with a fetched upstream
+exit 0, HEAD now: 69293d0 on refs/heads/main
+
+######## C. git push with an explicit remote and refspec
+push options: push --porcelain --no-follow-tags --no-signed --recurse-submodules=no --receive-pack=git-receive-pack
+== 20 explicit refspec vs remote.origin.push, push.default=matching, remote.pushDefault, branch.main.pushRemote
+plain 'git push' would do: fatal: the remote end hung up unexpectedly No refs in common and none specified; doing nothing. Perhaps you should specify a branch. error: failed to push some refs to '<work>/r2.git'
+To <work>/r.git
+[ ]	46eac12a9d82e18ba8cb78a7da358471157051ed:refs/heads/main	6863315..46eac12
+exit 0
+r.git main = C: yes; r.git side: none; r2.git main: none
+== 21 push.followTags=true: annotated tag on the pushed commit
+[with-config-and-no-follow-tags] r.git v1: none
+[with-config-plain] r.git v1: ceea9e6
+== 22 remote.origin.mirror=true with an explicit refspec
+fatal: --mirror can't be combined with refspecs
+exit 128, r.git main = C: no
+== 23 several URLs / several push URLs
+get-url --push --all: r.git r2.git
+To <work>/r.git
+[ ]	9c7c61f06099e5ed0e6d3a4a367e5af398df3e23:refs/heads/main	68b5e01..9c7c61f
+To <work>/r2.git
+*	9c7c61f06099e5ed0e6d3a4a367e5af398df3e23:refs/heads/main	[new branch]
+exit 0
+two url values -> r.git main=C: yes, r2.git main=C: yes
+exit 0
+two pushurl values -> r.git=C: no, r2.git=C: yes, r3.git=C: yes
+== 24 url.<base>.pushInsteadOf and insteadOf
+get-url: r.git, get-url --push: r2.git
+pushInsteadOf -> r.git=C: no, r2.git=C: yes
+with an explicit pushurl: get-url --push: r.git
+insteadOf only: get-url --push: r2.git
+== 25 remote.origin.receivepack runs a command; --receive-pack=git-receive-pack overrides it
+configured receivepack ran: yes
+exit 0 with --receive-pack, ran: no
+== 26 ext:: push URL with GIT_ALLOW_PROTOCOL
+fatal: transport 'ext' not allowed
+marker: absent
+== 27 push.autoSetupRemote=true and -u with an explicit refspec
+after push <id>:refs/heads/feat with autoSetupRemote: branch.feat.remote=unset
+after -u <id>:...: branch.feat.merge=unset
+after -u refs/heads/feat:...: branch.feat.merge=refs/heads/feat
+== 28 exact id: the local branch moves after the id was captured; tracking ref update; porcelain output
+To r.git
+[ ]	44bec9ae9dd78b704b8ee438be624bf9184701b5:refs/heads/main	0d5dbef..44bec9a
+Done
+exit 0
+r.git main = captured: yes; refs/remotes/origin/main = captured: yes
+== 29 non-fast-forward without lease or +
+error: failed to push some refs to 'r.git'
+To r.git
+!	4c5426ad5c540a7f51bf32a8e83063efe79c597a:refs/heads/main	[rejected] (fetch first)
+Done
+hint: Updates were rejected because the remote contains work that you do not
+hint: have locally. This is usually caused by another repository pushing to
+hint: the same ref. If you want to integrate the remote changes, use
+hint: 'git pull' before pushing again.
+hint: See the 'Note about fast-forwards' in 'git push --help' for details.
+exit 1
+r.git main = other's: yes; tracking unchanged: yes
+== 30 explicit lease, remote still at the expected id: rewritten
+To r.git
++	b145e99291c8d72860808c95a277c099e7eec149:refs/heads/main	5f4c7f4...b145e99 (forced update)
+Done
+exit 0
+r.git main = ours: yes
+== 31 stale lease: the other clone pushed after the expected id was read
+error: failed to push some refs to 'r.git'
+To r.git
+!	1e5b92acd1eb664090a6caa6a809a1d4b5b862eb:refs/heads/main	[rejected] (stale info)
+Done
+exit 1
+r.git main = other's: yes
+same, after a fetch that moved the tracking ref (lease still the id read before):
+!	1e5b92acd1eb664090a6caa6a809a1d4b5b862eb:refs/heads/main	[rejected] (stale info)
+r.git main = other's: yes
+contrast, --force-with-lease without a value after that fetch:
+r.git main = ours (other's commit lost): yes
+== 32 lease on a branch the other clone deleted
+error: failed to push some refs to 'r.git'
+To r.git
+!	b3b164b28cefe70b4f42914df1b8f51dce3fb30c:refs/heads/feat	[rejected] (stale info)
+Done
+exit 1, r.git feat: none
+== 33 lease with an empty expected value (must not exist)
+*	da3ce3b6504765bb07373efb61021a73bb212f3e:refs/heads/new	[new branch]
+exit 0 (absent)
+!	067c6894ba967d7e1491c18ae8408c0cc5dea154:refs/heads/new	[rejected] (stale info)
+exit 1 (present), r.git new = first: yes
+== 34 normal push as compare-and-swap: lease = id shown, remote moved but our commit contains it
+!	16e45d679877b3294d0c241779070c66965b247d:refs/heads/main	[rejected] (stale info)
+with lease (stale id): exit 1
+[ ]	16e45d679877b3294d0c241779070c66965b247d:refs/heads/main	b7af328..16e45d6
+without lease: exit 0
+== 35 server refusal: pre-receive hook declines (protected branch)
+remote: main is protected
+error: failed to push some refs to 'r.git'
+To r.git
+!	f687fcbecb310de1ee296a817fdbe4ac4039b29e:refs/heads/main	[remote rejected] (pre-receive hook declined)
+Done
+exit 1
+tracking unchanged: yes
+== 36 server receive.denyNonFastForwards=true and a valid explicit lease
+remote: error: denying non-fast-forward refs/heads/main (you should pull first)
+error: failed to push some refs to 'r.git'
+To r.git
+!	2243fade4f12f43510b3fb967051258b446488cb:refs/heads/main	[remote rejected] (non-fast-forward)
+Done
+exit 1
+== 37 pre-push hook: runs, what it reads, and a refusal
+exit 0
+args: origin r.git
+<id> <id> refs/heads/main <id>
+blocked by pre-push
+error: failed to push some refs to 'r.git'
+exit 1, remote unchanged: yes
+== 38 authentication refused (HTTP 401 on 127.0.0.1): message and secrets
+exit 128: fatal: could not read Username for 'http://127.0.0.1:52380': terminal prompts disabled|
+secret in output: 0 line(s)
+exit 128: fatal: Authentication failed for 'http://127.0.0.1:52380/r.git/'|
+secret in output: 0 line(s)
+== 39 cancel: the client is stopped 1 s in, while a server hook sleeps 3 s (pre-receive: before the update,
+   post-receive: after it)
+[pre-receive, client-only] just after the stop: r.git main = pushed id: no
+[pre-receive, client-only] 4 s later: r.git main = pushed id: no, tracking = pushed id: no
+[pre-receive, tree] just after the stop: r.git main = pushed id: no
+[pre-receive, tree] 4 s later: r.git main = pushed id: no, tracking = pushed id: no
+[post-receive, client-only] just after the stop: r.git main = pushed id: yes
+[post-receive, client-only] 4 s later: r.git main = pushed id: yes, tracking = pushed id: no
+[post-receive, tree] just after the stop: r.git main = pushed id: yes
+[post-receive, tree] 4 s later: r.git main = pushed id: yes, tracking = pushed id: no
+== 40 push.recurseSubmodules=check with an unpushed submodule commit
+The following submodule paths contain changes that can
+not be found on any remote:
+without override: exit 128
+with --recurse-submodules=no: exit 0, r.git main = C: yes
+== 41 push.gpgSign=true (server without push certificates)
+fatal: the receiving end does not support --signed push
+without --no-signed: exit 128
+with --no-signed: exit 0
+
+done
