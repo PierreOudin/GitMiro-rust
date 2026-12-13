@@ -1677,7 +1677,11 @@ fn run_clone(
     if output.status.success() {
         return Ok(());
     }
-    Err(network_error(&output, "clone"))
+    // Git prints the URL it contacted, after `insteadOf`, with its query string and fragment, where tokens travel.
+    Err(remotes::redact_text(
+        &network_error(&output, "clone"),
+        &[source.to_owned()],
+    ))
 }
 
 /// The error of a failed clone or fetch (`command`), URL user-info hidden, with access failures explained.
@@ -4449,6 +4453,60 @@ mod clone_tests {
 
         assert!(!error.starts_with("Authentication failed"), "{error}");
         assert!(error.contains("unable to access"), "{error}");
+        assert!(!destination.exists());
+    }
+
+    /// GM-95: Git names the URL it contacted with its query string and fragment, also after an `insteadOf` rewrite
+    /// the page never saw.
+    #[test]
+    fn masks_the_query_and_fragment_of_the_urls_a_failed_clone_names() {
+        let temp = TempDir::new("gm95");
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let destination = temp.0.join("clone");
+
+        let typed =
+            format!("http://user@127.0.0.1:{port}/repo.git?token=leaky-query#leaky-fragment");
+        let typed_error = clone(&typed, &destination).unwrap_err();
+        assert!(typed_error.contains("unable to access"), "{typed_error}");
+        assert!(
+            typed_error.contains(&format!("127.0.0.1:{port}/repo.git?***")),
+            "{typed_error}"
+        );
+
+        let mut command = git_without_credential_helpers();
+        // `-c` would split the key at the query's '='.
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!(
+                    "url.http://127.0.0.1:{port}/r.git?k=leaky-rewrite#leaky-fragment.insteadOf"
+                ),
+            )
+            .env("GIT_CONFIG_VALUE_0", "gm95:");
+        let error = clone_repository_to(
+            command,
+            "gm95:repo",
+            &destination,
+            GIT_CLONE_STALL_TIMEOUT,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(error.contains("unable to access"), "{error}");
+        assert!(
+            error.contains(&format!("http://127.0.0.1:{port}/r.git?***")),
+            "{error}"
+        );
+
+        for error in [&typed_error, &error] {
+            for secret in ["user@", "leaky"] {
+                assert!(!error.contains(secret), "{error}");
+            }
+        }
         assert!(!destination.exists());
     }
 
