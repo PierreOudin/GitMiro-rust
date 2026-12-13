@@ -1,6 +1,7 @@
 import "./App.css";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type CSSProperties, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cloneDestination, cloneFolderName } from "./clone";
@@ -22,6 +23,25 @@ import {
   runBranchMutation,
   trackingName,
 } from "./branches";
+import { type RemotePrompt, FetchDialog, FetchPanel, RemoteDetails, RemoteDialog } from "./RemoteActions";
+import {
+  type FetchPrompt,
+  type FetchRun,
+  type Listen,
+  type RemoteAction,
+  type Remotes,
+  applyProgress,
+  editFields,
+  fetchSummary,
+  isRunning,
+  newFetchPrompt,
+  newOperationId,
+  ownsRef,
+  readRemoteSnapshot,
+  remoteBadges,
+  remoteMutation,
+  runFetch,
+} from "./remotes";
 import { type Revealed, revealMessage } from "./reveal";
 import {
   type Hunk,
@@ -361,6 +381,19 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const [branchPrompt, setBranchPrompt] = useState<BranchPrompt | null>(null);
   const branchOpenerRef = useRef<HTMLElement | null>(null);
   const [branchGuard] = useState(createRequestGuard);
+  // GM-94: the remotes shown in the sidebar (each dialog reads its own), the remote whose details are open, the open
+  // remote or fetch dialog, and the running or last fetch (one at a time, kept across views until dismissed).
+  const [remotes, setRemotes] = useState<Remotes | null>(null);
+  const [remotesError, setRemotesError] = useState<string | null>(null);
+  const [selectedRemote, setSelectedRemote] = useState<string | null>(null);
+  const [remotePrompt, setRemotePrompt] = useState<RemotePrompt | null>(null);
+  const [fetchPrompt, setFetchPrompt] = useState<FetchPrompt | null>(null);
+  const [fetchRun, setFetchRun] = useState<FetchRun | null>(null);
+  const remoteOpenerRef = useRef<HTMLElement | null>(null);
+  const fetchOpenerRef = useRef<HTMLElement | null>(null);
+  const fetchingRef = useRef(false);
+  const [remoteGuard] = useState(createRequestGuard);
+  const fetching = isRunning(fetchRun);
 
   repositoryPathRef.current = repository?.path ?? null;
   fileDiffRef.current = fileDiff;
@@ -507,7 +540,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     path?: string,
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null,
   ) {
-    if (openingRef.current || committingRef.current || changingStatusRef.current) return;
+    // A fetch keeps its repository until it ends, so it can still be followed and cancelled.
+    if (openingRef.current || committingRef.current || changingStatusRef.current || fetchingRef.current) return;
     openingRef.current = true;
     setOpening(true);
     setError(null);
@@ -536,6 +570,14 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       setBranchesError(null);
       setBranchPrompt(null);
       void loadBranches(opened.path);
+      remoteGuard.setRepository(opened.path);
+      setRemotes(null);
+      setRemotesError(null);
+      setSelectedRemote(null);
+      setRemotePrompt(null);
+      setFetchPrompt(null);
+      setFetchRun(null);
+      void loadRemotes(opened.path);
       setOpenGeneration((generation) => generation + 1);
       setRecentRepositories((current) => [opened.path, ...current.filter((recent) => recent !== opened.path)]);
     } catch (error) {
@@ -631,10 +673,10 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
 
   // Shows a summary read after a commit or a branch action, keeping what the user was doing: the commit draft, the
   // history filter while its reference still exists, and the open diff, which follows its file.
-  function showSummary(updated: RepositorySummary) {
+  function showSummary(updated: RepositorySummary, headMayHaveMoved = true) {
     setRepository(updated);
     // An amend targets the HEAD commit it was ticked on: a branch action may have moved HEAD to another one.
-    setIsAmend(false);
+    if (headMayHaveMoved) setIsAmend(false);
     // The history and status were replaced: earlier errors no longer apply either.
     resetHistoryPaging();
     setError(null);
@@ -741,6 +783,177 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       .find((element) => element?.isConnected && !element.matches(":disabled"));
   }
 
+  // GM-94: the sidebar's remote list; the last read wins, and none applies to another repository.
+  async function loadRemotes(path: string) {
+    const current = remoteGuard.begin(path, true);
+    try {
+      const list = await invoke<Remotes>("list_remotes", { path });
+      if (!current()) return;
+      setRemotes(list);
+      setRemotesError(null);
+    } catch (error) {
+      if (current()) setRemotesError(String(error));
+    }
+  }
+
+  // Reads the repository again after a fetch or a remote removal (remote-tracking refs changed), keeping the draft,
+  // amend, filter and diff. Skipped while another action runs: that action reads it again itself.
+  async function reloadRepository(path: string) {
+    if (changingStatusRef.current || committingRef.current || openingRef.current) return;
+    const refreshId = ++statusRefreshRef.current;
+    try {
+      const updated = await invoke<RepositorySummary>("open_repository", { path });
+      if (refreshId === statusRefreshRef.current && repositoryPathRef.current === path) showSummary(updated, false);
+    } catch (error) {
+      if (refreshId === statusRefreshRef.current) setError(`Could not read the repository again: ${error}. Open it again to see its state.`);
+    }
+  }
+
+  function openRemoteDialog(action: RemoteAction, name: string | null, opener: HTMLElement | null) {
+    remoteOpenerRef.current = opener;
+    void readRemotePrompt({ action, target: name, snapshot: null, readError: null, error: null, name: "", url: "", pushUrl: "" });
+  }
+
+  // The dialog shows, and sends back, this read only; an edit starts from its redacted URLs.
+  async function readRemotePrompt(prompt: RemotePrompt) {
+    if (!repository) return;
+    const path = repository.path;
+    const current = remoteGuard.begin(path);
+    setRemotePrompt(prompt);
+    const update = (change: Partial<RemotePrompt>) => {
+      if (current()) setRemotePrompt((shown) => shown === prompt ? { ...prompt, ...change } : shown);
+    };
+    try {
+      const snapshot = await readRemoteSnapshot(invoke as Invoke, path, prompt.action, prompt.target);
+      update({ snapshot, ...(snapshot.remote && prompt.action === "edit" ? editFields(snapshot.remote) : {}) });
+    } catch (error) {
+      update({ readError: String(error) });
+    }
+  }
+
+  // Runs the confirmed add, edit or remove once, never retried. Success or error, the remotes are read again; after a
+  // remove (refs and branch settings changed) the repository and branches too. An error keeps the dialog with Reload.
+  async function confirmRemoteAction() {
+    const prompt = remotePrompt;
+    if (!repository || !prompt?.snapshot || changingStatusRef.current || committingRef.current || openingRef.current || fetchingRef.current) return;
+    let mutation;
+    try {
+      mutation = remoteMutation(prompt.action, prompt.snapshot, prompt);
+    } catch (error) {
+      setRemotePrompt({ ...prompt, error: String(error) });
+      return;
+    }
+    const path = repository.path;
+    const current = remoteGuard.begin(path);
+    changingStatusRef.current = true;
+    setChangingStatus(true);
+    setActivity(mutation.running);
+    focusTargetRef.current = () => document.getElementById("remote-reload") ?? document.getElementById("remote-cancel");
+    let error: string | null = null;
+    let done: unknown = null;
+    try {
+      done = await invoke(mutation.command, { path, ...mutation.args });
+    } catch (failure) {
+      error = String(failure);
+    }
+    changingStatusRef.current = false;
+    setChangingStatus(false);
+    if (!current()) return;
+    void loadRemotes(path);
+    if (prompt.action === "remove") {
+      void loadBranches(path);
+      void reloadRepository(path);
+    }
+    if (error) {
+      setActivity("");
+      setRemotePrompt({ ...prompt, snapshot: null, error });
+      return;
+    }
+    setActivity(typeof done === "string" ? done : mutation.done);
+    setRemotePrompt(null);
+    if (prompt.action === "add") setSelectedRemote(String(mutation.args.name));
+    if (prompt.action === "remove") setSelectedRemote(null);
+    const opener = remoteOpenerRef.current;
+    focusTargetRef.current = () => [opener, document.getElementById("remote-add")]
+      .find((element) => element?.isConnected && !element.matches(":disabled"));
+  }
+
+  function openFetchDialog(remote: string | null, opener: HTMLElement | null) {
+    fetchOpenerRef.current = opener;
+    void readFetchPrompt(newFetchPrompt(remote));
+  }
+
+  // Every opening starts with Prune off: it is never remembered.
+  async function readFetchPrompt(prompt: FetchPrompt) {
+    if (!repository) return;
+    const path = repository.path;
+    const current = remoteGuard.begin(path);
+    setFetchPrompt(prompt);
+    const update = (change: Partial<FetchPrompt>) => {
+      if (current()) setFetchPrompt((shown) => shown === prompt ? { ...prompt, ...change } : shown);
+    };
+    try {
+      const snapshot = await invoke<Remotes>("list_remotes", { path });
+      if (prompt.remote !== null && !snapshot.remotes.some((remote) => remote.name === prompt.remote)) {
+        update({ readError: `The remote '${prompt.remote}' no longer exists. Nothing was fetched.` });
+      } else update({ snapshot });
+    } catch (error) {
+      update({ readError: String(error) });
+    }
+  }
+
+  // Starts the confirmed fetch with the read the dialog showed. Progress shows in the sidebar, where it can be
+  // followed and cancelled from any view; afterwards remotes, branches and history are read again, whatever the end.
+  async function startFetch() {
+    const prompt = fetchPrompt;
+    if (!repository || !prompt?.snapshot || fetchingRef.current) return;
+    const path = repository.path;
+    const run: FetchRun = {
+      operationId: newOperationId(),
+      path,
+      remote: prompt.remote,
+      prune: prompt.prune,
+      cancelling: false,
+      progress: null,
+      report: null,
+      error: null,
+    };
+    fetchingRef.current = true;
+    setFetchRun(run);
+    setFetchPrompt(null);
+    setActivity(prompt.remote === null ? "Fetching every remote…" : `Fetching ${prompt.remote}…`);
+    focusTargetRef.current = () => document.getElementById("fetch-cancel");
+    const update = (change: (shown: FetchRun) => FetchRun | null) =>
+      setFetchRun((shown) => shown?.operationId === run.operationId ? change(shown) : shown);
+    try {
+      const report = await runFetch(invoke as Invoke, listen as Listen, run, prompt.snapshot.token,
+        (event) => update((shown) => applyProgress(shown, event)));
+      update((shown) => ({ ...shown, report }));
+      setActivity(fetchSummary(report).text);
+    } catch (error) {
+      update((shown) => ({ ...shown, error: String(error) }));
+      setActivity("");
+    } finally {
+      fetchingRef.current = false;
+    }
+    focusTargetRef.current = () => document.getElementById("fetch-summary") ?? document.getElementById("fetch-retry");
+    void loadRemotes(path);
+    void loadBranches(path);
+    void reloadRepository(path);
+  }
+
+  function cancelFetch() {
+    const run = fetchRun;
+    if (!run || !isRunning(run) || run.cancelling) return;
+    setFetchRun({ ...run, cancelling: true });
+    setActivity("Cancelling the fetch…");
+    focusTargetRef.current = () => document.getElementById("fetch-cancel");
+    void invoke("cancel_fetch", { operationId: run.operationId }).catch(() => {
+      // A cancel that cannot be sent leaves the fetch running: Cancel is offered again.
+      setFetchRun((shown) => shown?.operationId === run.operationId ? { ...shown, cancelling: false } : shown);
+    });
+  }
+
   useEffect(() => {
     try {
       localStorage.setItem(RECENT_REPOSITORIES_KEY, JSON.stringify(recentRepositories));
@@ -759,6 +972,47 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     ...(branches?.remote ?? []).map((branch) => [`remote:${branch.name}`, branch] as const),
   ]), [branches]);
   const branchBusy = opening || changingStatus || committing;
+
+  // Remote-tracking branches go under the remote whose refs Rust listed them in; the others (no remote listed yet,
+  // leftovers of a removed remote) are shown after them.
+  const remoteReferences = repository?.history_refs.references.filter((reference) => reference.kind === "remote") ?? [];
+  const orphanReferences = remoteReferences.filter((reference) =>
+    !remotes?.remotes.some((remote) => ownsRef(remote, `refs/remotes/${reference.name}`)));
+
+  // A sidebar reference: a click filters the history, the selected branch shows its details and actions.
+  function referenceItem(reference: GitReference) {
+    const key = referenceKey(reference);
+    const branch = branchByKey.get(key);
+    // A double click opens the switch (or create-from-remote) confirmation; a click only filters.
+    const quickAction = branch && (branch.refname.startsWith("refs/remotes/") ? "track" : "checkout");
+    return (
+      <li key={key}>
+        <button
+          className={key === historyFilter ? "reference-item reference-item-selected" : "reference-item"}
+          aria-pressed={key === historyFilter}
+          onClick={() => setHistoryFilter(historyFilter === key ? "" : key)}
+          onDoubleClick={(event) => {
+            setHistoryFilter(key);
+            if (branches && quickAction && !branchBusy && !actionBlocker(quickAction, branch, branches.head)) {
+              openBranchDialog(quickAction, branch, event.currentTarget);
+            }
+          }}
+        >
+          <span className="reference-dot" aria-hidden="true" />
+          <span className="reference-name">{reference.name}</span>
+          {branch && branchBadges(branch).map((badge) => <span className="branch-badge" key={badge}>{badge}</span>)}
+        </button>
+        {key === historyFilter && branch && branches && (
+          <BranchDetails
+            branch={branch}
+            head={branches.head}
+            busy={branchBusy}
+            onAction={(action, event) => openBranchDialog(action, branch, event.currentTarget)}
+          />
+        )}
+      </li>
+    );
+  }
 
   const branchReference = repository?.history_refs.references.find(
     (reference) => referenceKey(reference) === historyFilter,
@@ -1132,10 +1386,12 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
               <span className="branch-label">{repository.branch}</span>
             </div>
             <div className="actions">
-              <button className="button button-secondary" onClick={openClonePrompt} disabled={opening || changingStatus || committing}>
+              <button className="button button-secondary" onClick={openClonePrompt} disabled={opening || changingStatus || committing || fetching}
+                title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}>
                 Clone
               </button>
-              <button className="button button-secondary" onClick={() => void openRepository()} disabled={opening || changingStatus || committing}>
+              <button className="button button-secondary" onClick={() => void openRepository()} disabled={opening || changingStatus || committing || fetching}
+                title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}>
                 {opening ? "Opening…" : "Open another"}
               </button>
             </div>
@@ -1162,45 +1418,93 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                   </button>
                 )}
               </section>
-              {REFERENCE_GROUPS.map(({ kind, label }) => (
+              {REFERENCE_GROUPS.map(({ kind, label }) => kind === "remote" ? (
+                <section className="reference-group remotes-group" aria-label={label} key={kind}>
+                  <h2>{label}</h2>
+                  <div className="branch-actions">
+                    <button
+                      id="remote-add"
+                      className="status-action"
+                      type="button"
+                      title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}
+                      disabled={branchBusy || fetching || !remotes}
+                      onClick={(event) => openRemoteDialog("add", null, event.currentTarget)}
+                    >
+                      Add remote…
+                    </button>
+                    <button
+                      className="status-action"
+                      type="button"
+                      title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}
+                      disabled={branchBusy || fetching || !remotes?.remotes.length}
+                      onClick={(event) => openFetchDialog(null, event.currentTarget)}
+                    >
+                      Fetch all…
+                    </button>
+                    <button
+                      className="status-action"
+                      type="button"
+                      onClick={() => {
+                        void loadRemotes(repository.path);
+                        void loadBranches(repository.path);
+                      }}
+                    >
+                      Reload
+                    </button>
+                  </div>
+                  {fetchRun?.path === repository.path && (
+                    <FetchPanel
+                      run={fetchRun}
+                      onCancel={cancelFetch}
+                      onRetry={(remote) => openFetchDialog(remote, document.getElementById("remote-add"))}
+                      onClose={() => {
+                        setFetchRun(null);
+                        focusTargetRef.current = () => document.getElementById("remote-add");
+                      }}
+                    />
+                  )}
+                  {remotesError && <>
+                    <p className="error-message" role="alert">Could not read the remotes: {remotesError}</p>
+                    <button className="status-action" type="button" onClick={() => void loadRemotes(repository.path)}>Reload remotes</button>
+                  </>}
+                  {!remotes && !remotesError && <p className="muted">Reading the remotes…</p>}
+                  {remotes && !remotes.remotes.length && <p className="muted">No remote. Add one to fetch from it.</p>}
+                  <ul>
+                    {remotes?.remotes.map((remote) => (
+                      <li key={remote.name}>
+                        <button
+                          className={remote.name === selectedRemote ? "reference-item reference-item-selected" : "reference-item"}
+                          aria-expanded={remote.name === selectedRemote}
+                          onClick={() => setSelectedRemote(selectedRemote === remote.name ? null : remote.name)}
+                        >
+                          <span className="reference-name remote-name">{remote.name}</span>
+                          {remoteBadges(remote).map((badge) => <span className="branch-badge" key={badge}>{badge}</span>)}
+                        </button>
+                        {remote.name === selectedRemote && (
+                          <RemoteDetails
+                            remote={remote}
+                            busy={branchBusy}
+                            fetching={fetching}
+                            onAction={(action, event) => openRemoteDialog(action, remote.name, event.currentTarget)}
+                            onFetch={(event) => openFetchDialog(remote.name, event.currentTarget)}
+                          />
+                        )}
+                        <ul className="remote-branches">
+                          {remoteReferences.filter((reference) => ownsRef(remote, `refs/remotes/${reference.name}`)).map(referenceItem)}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                  {orphanReferences.length > 0 && <>
+                    {remotes && <p className="muted">Remote-tracking branches of no listed remote:</p>}
+                    <ul>{orphanReferences.map(referenceItem)}</ul>
+                  </>}
+                </section>
+              ) : (
                 <section className="reference-group" aria-label={label} key={kind}>
                   <h2>{label}</h2>
                   <ul>
-                    {repository.history_refs.references
-                      .filter((reference) => reference.kind === kind)
-                      .map((reference) => {
-                        const key = referenceKey(reference);
-                        const branch = branchByKey.get(key);
-                        // A double click opens the switch (or create-from-remote) confirmation; a click only filters.
-                        const quickAction = branch && (branch.refname.startsWith("refs/remotes/") ? "track" : "checkout");
-                        return (
-                          <li key={key}>
-                            <button
-                              className={key === historyFilter ? "reference-item reference-item-selected" : "reference-item"}
-                              aria-pressed={key === historyFilter}
-                              onClick={() => setHistoryFilter(historyFilter === key ? "" : key)}
-                              onDoubleClick={(event) => {
-                                setHistoryFilter(key);
-                                if (branches && quickAction && !branchBusy && !actionBlocker(quickAction, branch, branches.head)) {
-                                  openBranchDialog(quickAction, branch, event.currentTarget);
-                                }
-                              }}
-                            >
-                              <span className="reference-dot" aria-hidden="true" />
-                              <span className="reference-name">{reference.name}</span>
-                              {branch && branchBadges(branch).map((badge) => <span className="branch-badge" key={badge}>{badge}</span>)}
-                            </button>
-                            {key === historyFilter && branch && branches && (
-                              <BranchDetails
-                                branch={branch}
-                                head={branches.head}
-                                busy={branchBusy}
-                                onAction={(action, event) => openBranchDialog(action, branch, event.currentTarget)}
-                              />
-                            )}
-                          </li>
-                        );
-                      })}
+                    {repository.history_refs.references.filter((reference) => reference.kind === kind).map(referenceItem)}
                   </ul>
                 </section>
               ))}
@@ -1628,6 +1932,33 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
           onReload={() => {
             focusTargetRef.current = () => document.getElementById("branch-cancel");
             void readBranchPrompt({ ...branchPrompt, snapshot: null, readError: null, error: null });
+          }}
+        />
+      )}
+      {remotePrompt && (
+        <RemoteDialog
+          prompt={remotePrompt}
+          busy={changingStatus || committing}
+          progress={activity}
+          onChange={(change) => setRemotePrompt({ ...remotePrompt, ...change })}
+          onCancel={() => closeDialog(setRemotePrompt, remoteOpenerRef)}
+          onConfirm={() => void confirmRemoteAction()}
+          onReload={() => {
+            focusTargetRef.current = () => document.getElementById("remote-cancel");
+            void readRemotePrompt({ ...remotePrompt, snapshot: null, readError: null, error: null });
+          }}
+        />
+      )}
+      {fetchPrompt && (
+        <FetchDialog
+          prompt={fetchPrompt}
+          busy={fetching}
+          onPrune={(prune) => setFetchPrompt({ ...fetchPrompt, prune })}
+          onCancel={() => closeDialog(setFetchPrompt, fetchOpenerRef)}
+          onConfirm={() => void startFetch()}
+          onReload={() => {
+            focusTargetRef.current = () => document.getElementById("fetch-dialog-cancel");
+            void readFetchPrompt(newFetchPrompt(fetchPrompt.remote));
           }}
         />
       )}
