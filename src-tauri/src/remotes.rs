@@ -77,7 +77,7 @@ pub(crate) struct Remotes {
 
 /// One config entry as Git reads it.
 #[derive(Clone, Debug, PartialEq)]
-struct Entry {
+pub(crate) struct Entry {
     /// `local` only for the repository's own config file; `included` for a file it includes.
     scope: String,
     /// Section and variable lower-cased by Git, subsection as written.
@@ -88,20 +88,20 @@ struct Entry {
 
 /// One remote's stored values, never sent to the page.
 #[derive(Clone, Debug, PartialEq)]
-struct Raw {
-    name: String,
-    urls: Vec<String>,
+pub(crate) struct Raw {
+    pub(crate) name: String,
+    pub(crate) urls: Vec<String>,
     push_urls: Vec<String>,
-    refspecs: Vec<String>,
+    pub(crate) refspecs: Vec<String>,
 }
 
-struct State {
-    entries: Vec<Entry>,
+pub(crate) struct State {
+    pub(crate) entries: Vec<Entry>,
     refs: Vec<RemoteRef>,
-    raw: Vec<Raw>,
+    pub(crate) raw: Vec<Raw>,
     /// What `url.<base>.insteadOf` rewrites `raw` URLs to, unredacted: Git prints these in its errors.
-    effective: Vec<String>,
-    remotes: Remotes,
+    pub(crate) effective: Vec<String>,
+    pub(crate) remotes: Remotes,
 }
 
 /// The remotes and the snapshot token. Writes nothing.
@@ -131,18 +131,11 @@ fn config(root: &Path, own_file: bool) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-fn read(root: &Path) -> Result<State, String> {
+pub(crate) fn read(root: &Path) -> Result<State, String> {
     let all = config(root, false)?;
     let own = config(root, true)?;
     let listed = execute_ok(
-        git_in(
-            root,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%00%(objectname)%00%(symref)%00",
-                "refs/remotes/",
-            ],
-        ),
+        git_in(root, &["for-each-ref", REF_FORMAT, "refs/remotes/"]),
         Collect {
             stdout_limit: MAX_HISTORY_REFS_BYTES,
             ..Collect::default()
@@ -221,7 +214,10 @@ fn label_own(mut all: Vec<Entry>, own: &[Entry]) -> Vec<Entry> {
     all
 }
 
-fn parse_refs(output: &[u8]) -> Vec<RemoteRef> {
+/// `for-each-ref` records `parse_refs` reads.
+pub(crate) const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(symref)%00";
+
+pub(crate) fn parse_refs(output: &[u8]) -> Vec<RemoteRef> {
     let output = String::from_utf8_lossy(output);
     let fields: Vec<_> = output.split('\0').collect();
     // Each record ends with NUL then a newline, which starts the next record's first field.
@@ -272,7 +268,7 @@ fn raw_remotes(entries: &[Entry]) -> Vec<Raw> {
     raw
 }
 
-fn effective_urls(root: &Path, name: &str) -> Result<Vec<String>, String> {
+pub(crate) fn effective_urls(root: &Path, name: &str) -> Result<Vec<String>, String> {
     let output = execute_ok(
         git_in(root, &["remote", "get-url", "--all", "--", name]),
         Collect::default(),
@@ -283,7 +279,7 @@ fn effective_urls(root: &Path, name: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn namespace(name: &str) -> String {
+pub(crate) fn namespace(name: &str) -> String {
     format!("refs/remotes/{name}/")
 }
 
@@ -493,6 +489,20 @@ fn describe(
         .refspecs
         .is_empty()
         .then(|| "it has no fetch refspec, so a fetch would update nothing".to_owned());
+    let no_url = remote
+        .urls
+        .is_empty()
+        .then(|| "it has no URL, so Git would read its name as a local path".to_owned());
+    // Git runs `git-remote-<vcs>` for it whatever its URL; `GIT_ALLOW_PROTOCOL` would refuse it anyway.
+    let helper = entries
+        .iter()
+        .find(|entry| remote_key(&entry.key) == Some((name, "vcs")))
+        .map(|entry| {
+            format!(
+                "it uses the remote helper '{}' (remote.{name}.vcs); GitMiro fetches over HTTPS, HTTP, SSH or a                  local path only",
+                entry.value.as_deref().unwrap_or_default()
+            )
+        });
     let unportable = (!portable(name)).then(|| {
         format!(
             "its name cannot be a folder name on Windows, where {space} is stored, so Git for Windows cannot write \
@@ -515,7 +525,9 @@ fn describe(
             .cloned()
             .collect(),
         collides_with,
-        fetch_blocked: empty
+        fetch_blocked: no_url
+            .or(empty)
+            .or(helper)
             .or(unportable)
             .or(outside.clone())
             .or(collision.clone()),
@@ -582,7 +594,7 @@ pub(crate) fn redact_text(text: &str, secrets: &[String]) -> String {
 
 /// Every URL the remotes' config names or Git may print for them: stored URLs, their `insteadOf` rewrites, the
 /// `url.<base>` settings, and `inputs`.
-fn secrets(state: &State, inputs: &[&str]) -> Vec<String> {
+pub(crate) fn secrets(state: &State, inputs: &[&str]) -> Vec<String> {
     let rewrites = state.entries.iter().filter_map(|entry| {
         let (base, _) = entry.key.strip_prefix("url.")?.rsplit_once('.')?;
         Some([Some(base.to_owned()), entry.value.clone()])
@@ -599,7 +611,7 @@ fn secrets(state: &State, inputs: &[&str]) -> Vec<String> {
 }
 
 /// Reads the remotes again under the mutation lock and refuses them unless they read as `token`.
-fn checked(root: &Path, token: &str) -> Result<State, String> {
+pub(crate) fn checked(root: &Path, token: &str) -> Result<State, String> {
     let state = read(root)?;
     if state.remotes.token != token {
         return Err(STALE.to_owned());
@@ -608,7 +620,7 @@ fn checked(root: &Path, token: &str) -> Result<State, String> {
 }
 
 /// The remote named exactly `name`, as stored and as listed.
-fn find<'a>(state: &'a State, name: &str) -> Result<(&'a Raw, &'a Remote), String> {
+pub(crate) fn find<'a>(state: &'a State, name: &str) -> Result<(&'a Raw, &'a Remote), String> {
     state
         .raw
         .iter()

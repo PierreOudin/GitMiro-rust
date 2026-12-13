@@ -14,11 +14,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 mod branches;
 mod conflict_blocks;
 mod conflict_side;
+mod fetch;
 mod remotes;
 mod reveal;
 mod settings;
@@ -1676,11 +1677,16 @@ fn run_clone(
     if output.status.success() {
         return Ok(());
     }
+    Err(network_error(&output, "clone"))
+}
+
+/// The error of a failed clone or fetch (`command`), URL user-info hidden, with access failures explained.
+fn network_error(output: &Output, command: &str) -> String {
     let detail = redact_url_credentials(String::from_utf8_lossy(&output.stderr).trim());
     // GCM_INTERACTIVE=never or credential.interactive=false, often inherited from the terminal GitMiro was started
     // from: the user's setting is respected, but named. GCM's .NET stack trace (frames, inner exceptions) is dropped.
     if detail.contains("user interactivity has been disabled") {
-        return Err(format!(
+        return format!(
             "Authentication failed: Git Credential Manager prompts are turned off by GCM_INTERACTIVE or credential.interactive; set it to auto (restart GitMiro if the variable came from the terminal that started it), then try again\n{}",
             detail
                 .lines()
@@ -1690,18 +1696,18 @@ fn run_clone(
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
-        ));
+        );
     }
     if CLONE_AUTH_ERRORS.iter().any(|error| detail.contains(error)) {
-        return Err(format!(
+        return format!(
             "Authentication failed: set up access with your Git credential manager or SSH key, then try again\n{detail}"
-        ));
+        );
     }
-    Err(if detail.is_empty() {
-        format!("Git clone failed with {}", output.status)
+    if detail.is_empty() {
+        format!("Git {command} failed with {}", output.status)
     } else {
         detail
-    })
+    }
 }
 
 fn git_path(path: &Path, name: &str) -> Result<PathBuf, String> {
@@ -2053,6 +2059,8 @@ struct AppStateInner {
     /// Set by `cancel_clone`, cleared when a clone starts.
     // ponytail: one flag, so a cancel stops every clone in progress; the page runs one clone at a time.
     clone_cancelled: AtomicBool,
+    /// The fetch in progress (one at a time) and its cancel flag (GM-93).
+    fetches: fetch::Fetches,
 }
 
 impl AppState {
@@ -2553,7 +2561,9 @@ async fn add_remote(
     url: String,
     push_url: Option<String>,
 ) -> Result<remotes::Remotes, String> {
+    let app = state.inner().clone();
     in_open_repository(state, path, true, "Could not add the remote", move |root| {
+        no_fetch_running(&app)?;
         remotes::add(root, &token, &name, &url, push_url.as_deref())
     })
     .await
@@ -2569,12 +2579,16 @@ async fn update_remote(
     url: String,
     push_url: Option<String>,
 ) -> Result<remotes::Remotes, String> {
+    let app = state.inner().clone();
     in_open_repository(
         state,
         path,
         true,
         "Could not change the remote",
-        move |root| remotes::update(root, &token, &name, &url, push_url.as_deref()),
+        move |root| {
+            no_fetch_running(&app)?;
+            remotes::update(root, &token, &name, &url, push_url.as_deref())
+        },
     )
     .await
 }
@@ -2587,14 +2601,77 @@ async fn remove_remote(
     token: String,
     name: String,
 ) -> Result<String, String> {
+    let app = state.inner().clone();
     in_open_repository(
         state,
         path,
         true,
         "Could not remove the remote",
-        move |root| remotes::remove(root, &token, &name),
+        move |root| {
+            no_fetch_running(&app)?;
+            remotes::remove(root, &token, &name)
+        },
     )
     .await
+}
+
+/// Remote changes are refused while a fetch runs: it checked the remotes once and fetches them one by one (GM-93).
+/// Called under the mutation lock, which a fetch also takes to check its request, so neither sees the other half-way.
+fn no_fetch_running(state: &AppState) -> Result<(), String> {
+    if state.0.fetches.is_running() {
+        Err(
+            "A fetch is running: wait for it to finish or cancel it. Nothing was changed"
+                .to_owned(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// Fetches the remote `remote`, or every remote when `None`, at the user's request only (GM-93). `prune` deletes the
+/// remote-tracking refs whose branch is gone, for this fetch only. `operation_id` is chosen by the page: it tags the
+/// `fetch-progress` events and is what `cancel_fetch` names. One fetch at a time.
+#[tauri::command]
+async fn fetch_remotes(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    token: String,
+    operation_id: String,
+    remote: Option<String>,
+    prune: bool,
+) -> Result<fetch::FetchReport, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Freed when this closure ends, whatever the way.
+        let running = state.0.fetches.start(&operation_id)?;
+        let root = state.open_root(&path)?;
+        fetch::fetch(
+            Path::new(&root),
+            &token,
+            remote.as_deref(),
+            prune,
+            &operation_id,
+            &fetch::Context {
+                git: git_command,
+                mutation: &state.0.mutation,
+                cancel: &running.cancel,
+                stall: GIT_CLONE_STALL_TIMEOUT,
+            },
+            &mut |progress| {
+                let _ = app.emit("fetch-progress", progress);
+            },
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not fetch: {error}"))?
+}
+
+/// Cancels the fetch `operation_id`: its running Git process tree is stopped and no other remote starts. Idempotent;
+/// another operation is never touched. `true` when that fetch was running.
+#[tauri::command]
+fn cancel_fetch(state: tauri::State<'_, AppState>, operation_id: String) -> bool {
+    state.0.fetches.cancel(&operation_id)
 }
 
 fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -2651,6 +2728,8 @@ pub fn run() {
             add_remote,
             update_remote,
             remove_remote,
+            fetch_remotes,
+            cancel_fetch,
             load_settings,
             save_settings
         ])
@@ -4084,7 +4163,7 @@ mod clone_tests {
 
     /// No credential helper or askpass program: the machine's credential manager, or the askpass an IDE terminal
     /// exports (GIT_ASKPASS), would open a sign-in window or wait for one for the test servers.
-    fn git_without_credential_helpers() -> Command {
+    pub(super) fn git_without_credential_helpers() -> Command {
         let mut command = git_command();
         command
             .args(["-c", "credential.helper=", "-c", "core.askPass="])
@@ -4132,7 +4211,7 @@ mod clone_tests {
     }
 
     /// Answers every request with `response`, or holds the connection open when it is `None`.
-    fn local_server(response: Option<&'static str>) -> u16 {
+    pub(super) fn local_server(response: Option<&'static str>) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
