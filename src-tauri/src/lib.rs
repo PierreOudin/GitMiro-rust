@@ -2066,7 +2066,7 @@ struct AppStateInner {
     /// Set by `cancel_clone`, cleared when a clone starts.
     // ponytail: one flag, so a cancel stops every clone in progress; the page runs one clone at a time.
     clone_cancelled: AtomicBool,
-    /// The fetch or pull in progress (one at a time) and its cancel flag (GM-93, GM-97).
+    /// One fetch, pull or push at a time, with its cancel flag.
     fetches: fetch::Fetches,
     /// The fetched upstream id a pull waits to have confirmed (GM-97): one at a time, replaced by the next pull.
     pending_pull: Mutex<Option<pull::Pending>>,
@@ -2108,6 +2108,9 @@ async fn open_repository(
             .mutation
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if state.0.fetches.push_running() {
+            return Err("A push is running: wait for it to finish or cancel it".to_owned());
+        }
         *state
             .0
             .pending_push
@@ -2156,7 +2159,7 @@ fn cancel_clone(state: tauri::State<'_, AppState>) {
 }
 
 /// Runs `action` on the open repository's root (see `AppState::open_root`) off the async runtime. `mutates` serializes
-/// it with the other index and COMMIT_EDITMSG writers, and refuses it while a pull runs (`no_pull_running`).
+/// it with the other index and COMMIT_EDITMSG writers, and refuses it while a pull or push runs.
 async fn in_open_repository<T: Send + 'static>(
     state: tauri::State<'_, AppState>,
     path: String,
@@ -2657,11 +2660,12 @@ fn no_fetch_running(state: &AppState) -> Result<(), String> {
     }
 }
 
-/// Index, branch and remote writers are refused while a pull runs (GM-97): it checked the repository once, fetches,
-/// then fast-forwards. Called under the mutation lock, which the pull takes for its checks and its fast-forward. Reads
-/// stay allowed.
+/// Index, branch and remote writers wait for pull or push to finish (GM-97/98).
+/// Called under the mutation lock. Reads stay allowed.
 fn no_pull_running(state: &AppState) -> Result<(), String> {
-    if state.0.fetches.pull_running() {
+    if state.0.fetches.push_running() {
+        Err("A push is running: wait for it to finish or cancel it. Nothing was changed".to_owned())
+    } else if state.0.fetches.pull_running() {
         Err("A pull is running: wait for it to finish. Nothing was changed".to_owned())
     } else {
         Ok(())
@@ -2766,6 +2770,73 @@ async fn push_observe_remote(
     })
     .await
     .map_err(|_| push::Issue::unavailable("Could not verify push destination"))?
+}
+
+/// Consumes one confirmed snapshot. The caller cannot replace its refspec,
+/// expected OID or destination. cancel_fetch uses the same network slot.
+#[tauri::command]
+async fn push_confirmed(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    confirmation_token: String,
+    typed_destination: Option<String>,
+    operation_id: String,
+) -> Result<push::PushReport, push::Issue> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let running = state
+            .0
+            .fetches
+            .start_push(&operation_id)
+            .map_err(push::Issue::unavailable)?;
+        let root = state
+            .open_root(&path)
+            .map_err(|_| push::Issue::SnapshotStale)?;
+        push::confirmed_push(
+            Path::new(&root),
+            &confirmation_token,
+            typed_destination.as_deref(),
+            &operation_id,
+            &sync_context(&state, &running),
+            &state.0.pending_push,
+            &mut |progress: push::Progress<'_>| {
+                let _ = app.emit("push-progress", progress);
+            },
+        )
+    })
+    .await
+    .map_err(|_| push::Issue::unavailable("Could not complete the push task"))?
+}
+
+/// Re-observes the frozen destination of an uncertain attempt, without writing.
+#[tauri::command]
+async fn push_recheck_remote(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    verification_token: String,
+    operation_id: String,
+) -> Result<push::RemoteCheck, push::Issue> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let running = state
+            .0
+            .fetches
+            .start(&operation_id)
+            .map_err(push::Issue::unavailable)?;
+        let root = state
+            .open_root(&path)
+            .map_err(|_| push::Issue::SnapshotStale)?;
+        push::recheck(
+            Path::new(&root),
+            &verification_token,
+            &operation_id,
+            &sync_context(&state, &running),
+            &state.0.pending_push,
+        )
+    })
+    .await
+    .map_err(|_| push::Issue::unavailable("Could not recheck the push destination"))?
 }
 
 /// Pulls the current branch `refname` (still at `expected_id`) fast-forward only, after fetching its upstream's remote
@@ -2972,6 +3043,8 @@ pub fn run() {
             push_local_preview,
             push_validate_confirmation,
             push_observe_remote,
+            push_confirmed,
+            push_recheck_remote,
             pull_branch,
             confirm_pull,
             load_settings,

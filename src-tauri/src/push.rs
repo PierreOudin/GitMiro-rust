@@ -1,5 +1,9 @@
 //! GM-98 preparation and confirmation. All data that could authorize a
 //! future push is held by Rust, and remote refs come only from an observation.
+#[path = "push_execute.rs"]
+mod execution;
+pub(crate) use execution::{Progress, PushReport, RemoteCheck, confirmed_push, recheck};
+
 use crate::{
     Collect, Stop,
     branches::UpstreamConfig,
@@ -46,6 +50,7 @@ pub(crate) enum Issue {
 pub(crate) enum UnknownReason {
     Authentication,
     Cancelled,
+    Timeout,
     Transport,
     InvalidResponse,
 }
@@ -86,7 +91,7 @@ pub(crate) struct LocalPreview {
     remote_state: &'static str,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum RemoteRef {
     Present { id: String },
@@ -212,6 +217,7 @@ struct Intent {
     target: Target,
     upstream_config: UpstreamConfig,
     transport: Transport,
+    tracking_ref: Option<String>,
 }
 
 impl Intent {
@@ -244,20 +250,25 @@ impl Intent {
             remote: upstream_setting("remote"),
             merge: upstream_setting("merge"),
         };
-        let proposed_tracking_ref = remotes::push_tracking_ref(
+        let tracking_ref = remotes::push_tracking_ref(
             config.entries(),
             &request.remote,
             &request.destination,
             request.set_upstream,
         )
         .map_err(Issue::refused)?;
-        if let Some(tracking) = &proposed_tracking_ref
-            && !valid_ref(root, tracking)?
-        {
-            return Err(Issue::refused(
-                "The proposed upstream tracking ref is invalid",
-            ));
-        }
+        let tracking_ref = match tracking_ref {
+            Some(tracking) if valid_ref(root, &tracking)? && !tracking.ends_with("/HEAD") => {
+                Some(tracking)
+            }
+            _ if request.set_upstream => {
+                return Err(Issue::refused(
+                    "The proposed upstream tracking ref is invalid",
+                ));
+            }
+            _ => None,
+        };
+        let proposed_tracking_ref = request.set_upstream.then(|| tracking_ref.clone()).flatten();
         let transport = Transport::capture(root, &repository.common_dir, &request.remote, &config)
             .map_err(Issue::refused)?;
         let target = Target {
@@ -278,6 +289,7 @@ impl Intent {
             target,
             upstream_config,
             transport,
+            tracking_ref,
         })
     }
 
@@ -290,6 +302,7 @@ impl Intent {
             || self.target.proposed_tracking_ref != current.target.proposed_tracking_ref
             || self.upstream_config != current.upstream_config
             || self.transport != current.transport
+            || self.tracking_ref != current.tracking_ref
         {
             return Err(Issue::SnapshotStale);
         }
@@ -348,7 +361,7 @@ fn valid_ref(root: &Path, name: &str) -> Result<bool, Issue> {
 }
 
 #[derive(Default)]
-pub(crate) struct Pending(Option<(String, Snapshot)>);
+pub(crate) struct Pending(Option<(String, Snapshot)>, Option<execution::Recovery>);
 
 enum Snapshot {
     Preview(Arc<Intent>),
@@ -391,15 +404,34 @@ impl Pending {
         })
     }
 
-    /// Validates the exact stored confirmation without contacting the server.
-    /// A future executor must revalidate on consumption and use these stored
-    /// inputs, with an explicit lease, through the same Transport::command.
     pub(crate) fn validate(
         &mut self,
         root: &Path,
         token: &str,
         typed_destination: Option<&str>,
     ) -> Result<Confirmation, Issue> {
+        self.check_confirmation(root, token, typed_destination)?;
+        let Snapshot::Confirmation {
+            intent,
+            remote,
+            graph,
+        } = self.get(root, token)?
+        else {
+            return Err(Issue::SnapshotStale);
+        };
+        Ok(Confirmation {
+            target: intent.target.clone(),
+            remote_state: remote.clone(),
+            graph: graph.clone(),
+        })
+    }
+
+    fn check_confirmation(
+        &mut self,
+        root: &Path,
+        token: &str,
+        typed_destination: Option<&str>,
+    ) -> Result<(), Issue> {
         let Snapshot::Confirmation {
             intent,
             remote,
@@ -420,11 +452,7 @@ impl Pending {
         {
             return Err(Issue::ConfirmationMismatch);
         }
-        Ok(Confirmation {
-            target: intent.target.clone(),
-            remote_state: remote.clone(),
-            graph: graph.clone(),
-        })
+        Ok(())
     }
 }
 

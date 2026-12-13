@@ -162,6 +162,8 @@ pub(crate) struct Transport {
     routing: Vec<Setting>,
     settings: Vec<Setting>,
     protocols: String,
+    hooks_path: String,
+    same_fetch_destination: bool,
 }
 
 impl Transport {
@@ -249,6 +251,14 @@ impl Transport {
         fetch::check_fetch_url(url)
             .map_err(|_| "The push destination uses an unsafe URL or transport")?;
 
+        let mut fetch_url = scratch.command(root, crate::git_command());
+        apply(&mut fetch_url, &routing)?;
+        fetch_url.args(["remote", "get-url", "--all", "--", remote]);
+        let same_fetch_destination = crate::execute_ok(fetch_url, Collect::default())
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .is_some_and(|text| text.lines().eq([*url]));
+
         let mut settings: Vec<_> = config
             .0
             .iter()
@@ -276,7 +286,7 @@ impl Transport {
         settings.extend([
             (remote_key("url"), Some((*url).to_owned())),
             ("http.followredirects".to_owned(), Some("false".to_owned())),
-            ("core.hookspath".to_owned(), Some(hooks_path)),
+            ("core.hookspath".to_owned(), Some(hooks_path.clone())),
         ]);
         // Check before handing out a preview token. Do not silently coerce a
         // valueless config key to an empty string (the semantics differ).
@@ -291,6 +301,8 @@ impl Transport {
             routing,
             settings,
             protocols: protocols(config)?,
+            hooks_path,
+            same_fetch_destination,
         })
     }
 
@@ -309,6 +321,125 @@ impl Transport {
 
     pub(crate) fn display_url(&self) -> String {
         display_url(&self.url)
+    }
+
+    pub(crate) fn shares_fetch_destination(&self) -> bool {
+        self.same_fetch_destination
+    }
+
+    /// Keep Git's pre-push timing and stdin, but run the actual hook against
+    /// the worktree and config it normally sees. The child cannot change the
+    /// config of the parent Git that will send the update.
+    pub(crate) fn install_push_hook(
+        &self,
+        scratch: &Scratch,
+        root: &Path,
+        command: &mut Command,
+    ) -> Result<PathBuf, String> {
+        let error = "Could not prepare the pre-push hook context";
+        let mut lookup = git_in(
+            root,
+            &[
+                "--config-env=core.hooksPath=GITMIRO_ORIGINAL_HOOKS",
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "hooks/pre-push",
+            ],
+        );
+        lookup.env("GITMIRO_ORIGINAL_HOOKS", &self.hooks_path);
+        let output = crate::execute_ok(lookup, Collect::default()).map_err(|_| error)?;
+        let path = std::str::from_utf8(&output.stdout).map_err(|_| error)?;
+        let mut lines = path.lines();
+        let hook = lines
+            .next()
+            .filter(|path| Path::new(path).is_absolute())
+            .ok_or(error)?;
+        if lines.next().is_some() {
+            return Err(error.to_owned());
+        }
+
+        let hooks = scratch.0.join("hooks");
+        fs::create_dir_all(&hooks).map_err(|_| error)?;
+        let rejected = scratch.0.join("pre-push-rejected");
+        let launcher = hooks.join("pre-push");
+        let mut script = String::from("#!/bin/sh\nset -eu\n");
+        let mut reset: Vec<String> = [
+            "GIT_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG",
+            "GIT_NO_REPLACE_OBJECTS",
+            "GIT_NO_LAZY_FETCH",
+            "GIT_HTTP_LOW_SPEED_LIMIT",
+            "GIT_HTTP_LOW_SPEED_TIME",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for index in 0..self.settings.len() {
+            reset.extend([
+                format!("GIT_CONFIG_KEY_{index}"),
+                format!("GIT_CONFIG_VALUE_{index}"),
+            ]);
+        }
+        for (key, _) in std::env::vars_os() {
+            if let Some(key) = key.to_str()
+                && let Some(index) = key
+                    .strip_prefix("GIT_CONFIG_KEY_")
+                    .or_else(|| key.strip_prefix("GIT_CONFIG_VALUE_"))
+                && !index.is_empty()
+                && index.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                reset.push(key.to_owned());
+            }
+        }
+        reset.sort_unstable();
+        reset.dedup();
+        use std::fmt::Write as _;
+        for key in reset {
+            writeln!(script, "unset {key}").expect("writing to a String");
+            if let Some(value) = std::env::var_os(&key) {
+                let saved = format!("GITMIRO_ORIGINAL_{key}");
+                command.env(&saved, value);
+                // Only fixed variable names and numeric indexes become shell
+                // source. Repository paths and values travel as arguments/env.
+                writeln!(script, "export {key}=\"${{{saved}}}\"").expect("writing to a String");
+            }
+        }
+        script.push_str(
+            r#"
+hook=$GITMIRO_PRE_PUSH
+if [ ! -x "$hook" ] && [ "$GITMIRO_WINDOWS" = 1 ]; then
+    hook=$hook.exe
+fi
+if [ ! -x "$hook" ]; then
+    exit 0
+fi
+if "$hook" "$@"; then
+    exit 0
+fi
+: > "$GITMIRO_PRE_PUSH_REJECTED"
+exit 1
+"#,
+        );
+        fs::write(&launcher, script).map_err(|_| error)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).map_err(|_| error)?;
+        }
+        command
+            .arg("--config-env=core.hooksPath=GITMIRO_PUSH_LAUNCHER")
+            .env("GITMIRO_PUSH_LAUNCHER", hooks)
+            .env("GITMIRO_PRE_PUSH", hook)
+            .env("GITMIRO_PRE_PUSH_REJECTED", &rejected)
+            .env("GITMIRO_WINDOWS", if cfg!(windows) { "1" } else { "0" });
+        Ok(rejected)
     }
 }
 
@@ -330,7 +461,7 @@ fn display_url(url: &str) -> String {
         };
         return match authority.rsplit_once('@') {
             Some((_, host)) => format!("{scheme}://***@{host}{path}{suffix}"),
-            None => format!("{base}{suffix}"),
+            None => format!("{scheme}://{authority}{path}{suffix}"),
         };
     }
     // SCP-style SSH userinfo is outside the scheme-based redactor.

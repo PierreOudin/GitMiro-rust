@@ -95,9 +95,16 @@ pub(crate) struct Fetches(Mutex<Slots>);
 
 #[derive(Default)]
 struct Slots {
-    /// Id, cancel flag, and whether it is a pull (which also blocks the index and branch writers).
-    running: Option<(String, Arc<AtomicBool>, bool)>,
+    /// Pull and push also block the index and branch writers.
+    running: Option<(String, Arc<AtomicBool>, Operation)>,
     cancelled_early: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Fetch,
+    Pull,
+    Push,
 }
 
 /// The slot of the running fetch, freed when dropped, whatever the way the fetch ended.
@@ -120,15 +127,19 @@ impl Fetches {
     /// Takes the slot for the fetch `operation_id`. One fetch or pull at a time; a cancel sent earlier for this id
     /// applies.
     pub(crate) fn start(&self, operation_id: &str) -> Result<Running<'_>, String> {
-        self.take(operation_id, false)
+        self.take(operation_id, Operation::Fetch)
     }
 
     /// Takes the slot for the pull `operation_id` (GM-97), as `start`.
     pub(crate) fn start_pull(&self, operation_id: &str) -> Result<Running<'_>, String> {
-        self.take(operation_id, true)
+        self.take(operation_id, Operation::Pull)
     }
 
-    fn take(&self, operation_id: &str, pull: bool) -> Result<Running<'_>, String> {
+    pub(crate) fn start_push(&self, operation_id: &str) -> Result<Running<'_>, String> {
+        self.take(operation_id, Operation::Push)
+    }
+
+    fn take(&self, operation_id: &str, operation: Operation) -> Result<Running<'_>, String> {
         if operation_id.is_empty()
             || operation_id.len() > 64
             || !operation_id
@@ -140,12 +151,13 @@ impl Fetches {
         let mut slots = self.slots();
         if slots.running.is_some() {
             return Err(
-                "A fetch or pull is already running; wait for it to finish or cancel it".to_owned(),
+                "A network operation is already running; wait for it to finish or cancel it"
+                    .to_owned(),
             );
         }
         let early = slots.cancelled_early.take().as_deref() == Some(operation_id);
         let cancel = Arc::new(AtomicBool::new(early));
-        slots.running = Some((operation_id.to_owned(), Arc::clone(&cancel), pull));
+        slots.running = Some((operation_id.to_owned(), Arc::clone(&cancel), operation));
         Ok(Running {
             fetches: self,
             cancel,
@@ -177,7 +189,14 @@ impl Fetches {
         self.slots()
             .running
             .as_ref()
-            .is_some_and(|(_, _, pull)| *pull)
+            .is_some_and(|(_, _, operation)| *operation == Operation::Pull)
+    }
+
+    pub(crate) fn push_running(&self) -> bool {
+        self.slots()
+            .running
+            .as_ref()
+            .is_some_and(|(_, _, operation)| *operation == Operation::Push)
     }
 }
 

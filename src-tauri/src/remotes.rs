@@ -302,21 +302,23 @@ pub(crate) fn push_tracking_ref<'a>(
     {
         return Err("The push remote has overlapping tracking namespaces".to_owned());
     }
-    if !set_upstream {
-        return Ok(None);
-    }
     let space = namespace(name);
-    if !remote
+    let mapping = if remote
         .refspecs
         .iter()
         .all(|spec| stays_inside(spec, &space))
     {
-        return Err("The upstream fetch mapping can write outside the remote namespace".to_owned());
+        tracking_ref(&remote.refspecs, destination)
+            .map_err(|_| "The upstream fetch mapping is ambiguous")
+    } else {
+        Err("The upstream fetch mapping can write outside the remote namespace")
+    };
+    match (set_upstream, mapping) {
+        (_, Ok(Some(tracking))) => Ok(Some(tracking)),
+        (false, _) => Ok(None),
+        (true, Ok(None)) => Err("No tracking ref maps to the requested upstream".to_owned()),
+        (true, Err(error)) => Err(error.to_owned()),
     }
-    tracking_ref(&remote.refspecs, destination)
-        .map_err(|_| "The upstream fetch mapping is ambiguous".to_owned())?
-        .map(Some)
-        .ok_or_else(|| "No tracking ref maps to the requested upstream".to_owned())
 }
 
 pub(crate) fn namespace(name: &str) -> String {
