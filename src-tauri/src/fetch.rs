@@ -345,7 +345,8 @@ fn fetch_one(
     context: &Context,
 ) -> RemoteFetch {
     let refused = |message: String| not_run(name, Outcome::Refused, message);
-    // The settings again, right before Git runs: a remote changed since the page showed it is not fetched.
+    // The settings again, right before Git runs: a remote changed since the page showed it is not fetched. An upstream
+    // set meanwhile (`branch.*`) does not change what Git fetches or writes, so it does not stop the next remotes.
     let state = match remotes::read(root) {
         Ok(state) => state,
         Err(error) => {
@@ -358,7 +359,9 @@ fn fetch_one(
     };
     let secrets = remotes::secrets(&state, &[]);
     let redact = |text: &str| remotes::redact_text(text, &secrets);
-    if state.entries != shown.entries || state.effective != shown.effective {
+    if remotes::fetch_settings(&state) != remotes::fetch_settings(shown)
+        || state.effective != shown.effective
+    {
         return refused(
             "Not fetched: the remote settings changed since they were shown; reload the remotes and try again"
                 .to_owned(),

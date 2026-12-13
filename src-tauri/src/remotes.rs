@@ -2,8 +2,8 @@
 //! one. Contracts and limits: `docs/gm91-remotes-fetch-audit.md` sections 5 and 8.
 //!
 //! Every mutation runs under the mutation lock, reads the remotes again and is refused unless they read as the page's
-//! `token` (every `remote.*`, `branch.*`, `url.*` and `fetch.prune` setting of every config file Git reads, and every
-//! ref under `refs/remotes/`). Git runs with separate arguments and `--` before names, and only writes the
+//! `token` (every `remote.*`, `branch.*`, `url.*`, `fetch.prune` and `fetch.bundleURI` setting of every config file
+//! Git reads, and every ref under `refs/remotes/`). Git runs with separate arguments and `--` before names, and only writes the
 //! repository's own config file (`git remote`, `git config --local`); a remote with a setting anywhere else is not
 //! changed. After Git ran, the remotes are read again and the message says what Git really reached. URLs leave Rust
 //! redacted (`redact`); a redacted value sent back means "keep the stored one".
@@ -109,7 +109,7 @@ pub(crate) fn list(root: &Path) -> Result<Remotes, String> {
     read(root).map(|state| state.remotes)
 }
 
-const SETTINGS: &str = r"^(remote|branch|url)\.|^fetch\.prune$";
+const SETTINGS: &str = r"^(remote|branch|url)\.|^fetch\.(prune|bundleuri)$";
 
 fn config(root: &Path, own_file: bool) -> Result<Vec<u8>, String> {
     let mut args = vec!["config", "-z", "--show-scope"];
@@ -499,7 +499,8 @@ fn describe(
         .find(|entry| remote_key(&entry.key) == Some((name, "vcs")))
         .map(|entry| {
             format!(
-                "it uses the remote helper '{}' (remote.{name}.vcs); GitMiro fetches over HTTPS, HTTP, SSH or a                  local path only",
+                "it uses the remote helper '{}' (remote.{name}.vcs); GitMiro fetches over HTTPS, HTTP, SSH or a \
+                 local path only",
                 entry.value.as_deref().unwrap_or_default()
             )
         });
@@ -509,6 +510,22 @@ fn describe(
              its refs; rename it with Git"
         )
     });
+    // Git would first download bundles from that address, write `refs/bundles/` and `fetch.bundleCreationToken`
+    // (probed on Git 2.51). An empty value turns it off. The address is never shown: it may hold a token.
+    let bundle = last(entries, "fetch.bundleuri")
+        .filter(|entry| entry.value.as_deref() != Some(""))
+        .map(|entry| {
+            format!(
+                "fetch.bundleURI is set ({} config), so Git would also download bundles from another address and \
+                 write refs/bundles/ and fetch.bundleCreationToken, which GitMiro does not support; remove the \
+                 setting with Git to fetch here",
+                match entry.scope.as_str() {
+                    "local" => "repository",
+                    "included" => "a file the repository config includes",
+                    scope => scope,
+                }
+            )
+        });
     let (goes, kept) = removed_settings(name, entries);
     let prune =
         last(entries, &format!("remote.{name}.prune")).or_else(|| last(entries, "fetch.prune"));
@@ -525,7 +542,8 @@ fn describe(
             .cloned()
             .collect(),
         collides_with,
-        fetch_blocked: no_url
+        fetch_blocked: bundle
+            .or(no_url)
             .or(empty)
             .or(helper)
             .or(unportable)
@@ -607,6 +625,15 @@ pub(crate) fn secrets(state: &State, inputs: &[&str]) -> Vec<String> {
         .cloned()
         .chain(rewrites.flatten().flatten())
         .chain(inputs.iter().map(|input| (*input).to_owned()))
+        .collect()
+}
+
+/// The settings a fetch depends on: all but `branch.*`, which a branch action may change while a fetch runs.
+pub(crate) fn fetch_settings(state: &State) -> Vec<&Entry> {
+    state
+        .entries
+        .iter()
+        .filter(|entry| !entry.key.starts_with("branch."))
         .collect()
 }
 
