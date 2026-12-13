@@ -1,0 +1,89 @@
+git: git version 2.51.0.windows.1
+== 1. fetch.prune=true in repo config: plain fetch prunes; --no-prune overrides
+refs/remotes/origin/HEAD refs/remotes/origin/feat refs/remotes/origin/main 
+after --no-prune: refs/remotes/origin/gone2
+remote.origin.prune + --no-prune keeps: refs/remotes/origin/gone2
+remote.origin.prune alone (empty = pruned): []
+== 2. fetch leaves index, worktree, HEAD, local branches unchanged (also --prune, --atomic)
+full snapshot changed (remote refs expected): no
+heads/tags, index, status unchanged by a second fetch --prune: yes
+== 3. --porcelain output (Git >= 2.41; informational, not relied on)
+  9d60d79911f9bbe8231a0d6f4c7229b8d72fa112 21bcd5bc53c353a0af47a94a0afbfd7142b804f0 refs/remotes/origin/main
+* 0000000000000000000000000000000000000000 21bcd5bc53c353a0af47a94a0afbfd7142b804f0 refs/remotes/origin/newb
+exit 0
+== 4. configured refspec into the checked-out branch: refused by Git
+fatal: refusing to fetch into branch 'refs/heads/main' checked out at '<work>/work'
+exit 128
+== 5. GIT_ALLOW_PROTOCOL blocks ext:: and git:// on fetch
+fatal: transport 'ext' not allowed
+ls: cannot access '/tmp/gm91-ext-ran': No such file or directory
+fatal: transport 'git' not allowed
+fatal: transport 'ext' not allowed
+ls: cannot access '/tmp/gm91-insteadof-ran': No such file or directory
+get-url (effective): ext::sh -c touch% /tmp/gm91-insteadof-ran #x
+== 6. credentials in URL: git remote -v / get-url print them raw; fetch errors
+tok	https://user:s3cr3t@127.0.0.1:9/x.git (fetch)
+fatal: unable to access 'https://127.0.0.1:9/x.git/': Failed to connect to 127.0.0.1 port 9 after 2097 ms: Could not connect to server
+fatal: URL 'https://user:<redacted>@127.0.0.1:9/x.git' uses plaintext credentials
+== 7. remote name validation (git remote add)
+accepted: [ok/name]
+refused: [with space]
+refused: [a..b]
+accepted: [-x]
+refused: [x.lock]
+accepted: [été]
+error: remote origin already exists.
+== 8. git remote remove: tracking refs and branch.<x>.remote/merge
+refs left: [] branch.t2: []
+== 9. git remote rename: refs, branch config, default refspec; custom refspec
+refs: 4 branch.feat.remote=up fetch=+refs/heads/*:refs/remotes/up/* 
+== 10. set-url / pushurl / multiple urls
+<work>/up1.git
+../up2.git
+../up2.git
+<work>/up1.git
+../up2.git
+../up2.git
+== 11. unreachable remote, missing repo, partial failure across remotes
+fatal: '../nope.git' does not appear to be a git repository
+exit 128
+fatal: '../nope.git' does not appear to be a git repository
+fatal: Could not read from remote repository.
+
+fetch --all exit 1
+== 12. no-op fetch flags exist
+flags ok: exit 0
+== 13. config scope of remote settings
+local file:.git/config remote.up.url
+<work>/up1.git local file:.git/config remote.up.fetch
++refs/heads/*:refs/remotes/up/* local file:.git/config remote.up.pushurl
+../up2.git local file:.git/config remote.up.url
+../up2.git 
+== done
+== 4b. configured refspec with a refs/heads destination moves a non-checked-out local branch
+victim=e54bde6c1790ddfc375a067da05ec6c2a77e21b7 up/main=21bcd5bc53c353a0af47a94a0afbfd7142b804f0 (must differ)
+exit 0 victim now=21bcd5bc53c353a0af47a94a0afbfd7142b804f0 moved: yes
+reflog keeps the old id: 1
+== 4c. a command-line refspec does NOT stop the configured refspecs (opportunistic update)
+exit 0 victim2 created: yes
+== 4d. --refmap= (empty) + explicit refspecs ignores the configured ones
+exit 0 victim2 created: no
+== 15. config-driven commands: remote.<name>.uploadpack, remote.<name>.vcs
+configured uploadpack ran: yes
+exit 0 with --upload-pack=git-upload-pack, ran: no
+fatal: transport 'foo' not allowed
+GIT_ALLOW_PROTOCOL wins over protocol.file.allow=never: exit 0
+== 7b. option-like remote name and URL
+error: unknown switch `x'
+fetch -x exit 129
+fetch -- -x exit 0
+remote add with -url exit 0: url=[-oProxyCommand=true]
+fatal: strange pathname '-oProxyCommand=true' blocked
+fatal: strange hostname '-oProxyCommand=true' blocked
+== 14. remote rename onto an existing name / remove a missing remote
+error: remote up already exists.
+error: No such remote: 'nosuch'
+exit 2
+== done
+ls: cannot access '/tmp/gm91-ext-ran': No such file or directory
+ls: cannot access '/tmp/gm91-insteadof-ran': No such file or directory
