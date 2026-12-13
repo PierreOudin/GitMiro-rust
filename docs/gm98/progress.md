@@ -21,6 +21,11 @@ that the supplied ID was observed on the server or protect against changes to
 shallow/graft files by another process during analysis. It is not yet a push
 authorization.
 
+Graph commands set `GIT_NO_LAZY_FETCH=1` and an empty Git transport allow-list
+so missing promisor objects cannot cause an implicit fetch, including with a
+Git version that ignores the first setting. A Windows test with a local
+promisor repository confirmed the missing commit was not downloaded.
+
 Windows: `cargo clippy --all-targets -- -D warnings` and the three
 `push::tests` passed. This is preparation; it is not an authorization to push.
 Safe execution and leases,

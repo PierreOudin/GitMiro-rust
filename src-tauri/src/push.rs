@@ -66,40 +66,44 @@ pub(crate) fn analyze_graph(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(_) => return Err("Cannot inspect grafts".to_owned()),
     }
-    let (result, _) = execute(
-        git_in(
-            root,
-            &[
-                "--no-replace-objects",
-                "merge-base",
-                "--is-ancestor",
-                "--end-of-options",
-                remote_id,
-                source_id,
-            ],
-        ),
-        Collect::default(),
-    )?;
+    let mut ancestry = git_in(
+        root,
+        &[
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            "--end-of-options",
+            remote_id,
+            source_id,
+        ],
+    );
+    // Missing promisor objects must not trigger an implicit fetch, even on Git versions that do not
+    // recognize GIT_NO_LAZY_FETCH. An empty protocol allow-list rejects every transport.
+    ancestry
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    let (result, _) = execute(ancestry, Collect::default())?;
     let remote_is_ancestor = match result.status.code() {
         Some(0) => true,
         Some(1) => false,
         _ => return Err("Cannot prove ancestry; the commit objects may be missing".to_owned()),
     };
-    let (result, _) = execute(
-        git_in(
-            root,
-            &[
-                "--no-replace-objects",
-                "rev-list",
-                "--topo-order",
-                remote_id,
-                "--not",
-                source_id,
-                "--",
-            ],
-        ),
-        Collect::default(),
-    )?;
+    let mut history = git_in(
+        root,
+        &[
+            "--no-replace-objects",
+            "rev-list",
+            "--topo-order",
+            remote_id,
+            "--not",
+            source_id,
+            "--",
+        ],
+    );
+    history
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
+    let (result, _) = execute(history, Collect::default())?;
     if !result.status.success() {
         return Err("Cannot enumerate the remote history".to_owned());
     }
@@ -321,6 +325,29 @@ mod tests {
         std::fs::remove_file(repo.path.join(".git/info/grafts")).unwrap();
         std::fs::write(repo.path.join(".git/shallow"), format!("{base}\n")).unwrap();
         assert!(analyze_graph(&repo.path, &base, &next).is_err());
+    }
+
+    #[test]
+    fn graph_analysis_never_fetches_missing_promisor_objects() {
+        let repo = TempRepo::new();
+        repo.commit_file("local", "local", "local");
+        let source = repo.text(&["rev-parse", "HEAD"]).trim().to_owned();
+        let other = TempRepo::new();
+        other.commit_file("remote", "remote", "remote");
+        let missing = other.text(&["rev-parse", "HEAD"]).trim().to_owned();
+        repo.git(&["remote", "add", "promisor", other.path.to_str().unwrap()]);
+        repo.git(&["config", "remote.promisor.promisor", "true"]);
+        repo.git(&["config", "remote.promisor.partialclonefilter", "blob:none"]);
+        repo.git(&["config", "extensions.partialClone", "promisor"]);
+        assert!(analyze_graph(&repo.path, &source, &missing).is_err());
+        let loose = repo
+            .path
+            .join(".git/objects")
+            .join(&missing[..2])
+            .join(&missing[2..]);
+        assert!(!loose.exists());
+        let pack_dir = repo.path.join(".git/objects/pack");
+        assert!(std::fs::read_dir(pack_dir).unwrap().next().is_none());
     }
 
     #[test]
