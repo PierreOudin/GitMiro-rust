@@ -3,7 +3,8 @@
 Task GM-96 (US5.5 / GM-84). Audit only: no product code. It compares the Kotlin pull and push code with what the Rust
 backend already has, records Git CLI behaviour measured on throwaway repositories, and fixes the contracts that T5.5.2
 (GM-97, pull fast-forward only), T5.5.3 (GM-98, push and force-with-lease), T5.5.4 (GM-99, UX) and T5.5.5 (GM-100,
-validation) implement. Section 14 lists the decisions the owner must confirm before GM-97 starts.
+validation) implement. Section 14 records the owner's decisions (validated on 13 December 2026, before GM-97 started);
+where they differ from the proposals of sections 5 to 8, section 14 wins.
 
 References, read only:
 
@@ -440,23 +441,35 @@ SHA-256 repositories for the id-handling paths (lease, porcelain parsing). No In
 8. Not executed in this task: the Kotlin app (behaviour from code reading only, including the "push to origin/y"
    destination bug), SSH, a real hosting service, macOS (the Linux container's Git 2.39.5 stands for Apple Git 2.39).
 
-## 14. Decisions for the owner (before GM-97)
+## 14. Owner decisions (validated on 13 December 2026)
 
-| # | Decision | Default proposed |
+The 40 probes on Git 2.51, 2.43 and 2.39.5 are accepted. Decisions:
+
+| # | Decision | Owner's ruling |
 | --- | --- | --- |
-| D1 | Pull approach | Approach 2: GM-93 fetch then `merge --ff-only <exact id>` with the options of 5.2 |
-| D2 | Local changes and pull | Refuse staged and unstaged changes (Story text); allow untracked files (Git refuses collisions, ignored files protected by `--no-overwrite-ignore`) |
-| D3 | Unborn branch, detached HEAD, local upstream (`branch.<b>.remote=.`) | Refused in US5.5 |
-| D4 | Pull always fetches first; fast-forwards to the id read after that fetch without a second confirmation (a fast-forward cannot lose local work), the report naming old and new ids | Yes; alternative: stop and re-confirm when the id differs from the one shown |
-| D5 | Remotes with several push destinations (several `url` or `pushurl`) | Push refused, destinations listed |
-| D6 | Normal push uses the lease on the shown remote id (compare-and-swap, probe 34) | Yes; alternative: plain push, server checks fast-forward only |
-| D7 | Force-with-lease confirmation | Lost commits listed + a checkbox "I understand these commits will no longer be on <remote>/<branch>"; Cancel is the default button. Alternative: type the branch name |
-| D8 | Local branch moved after the dialog opened | Push refused (stale), not "push the confirmed id anyway" |
-| D9 | Keyboard shortcuts Ctrl+U / Ctrl+P | Open the dialogs (never act directly) |
-| D10 | Upstream after publish | Opt-in checkbox, unchecked; set by the US5.3 step after a confirmed push |
-| D11 | Hooks | `pre-push`, `post-merge`, `reference-transaction` run (as Git and Kotlin); no `--no-verify` |
-| D12 | Unknown remote state | Read-only "Check the remote" (`ls-remote` on the single push destination); no automatic re-push |
-| D13 | Scope of the UI | Current branch only; push/pull of other branches and "pull from a chosen remote branch" deferred (US5.2 for merges) |
+| D1 | Pull approach | **Validated**: GM-93 fetch, then `merge --ff-only` to the exact id |
+| D2 | Local changes and pull | **Validated**: staged and unstaged changes refuse the pull; untracked files allowed only without collision (Git refuses colliding ones, probe 14); ignored files protected too (`--no-overwrite-ignore`, probe 15) |
+| D3 | Unborn branch, detached HEAD, local upstream (`branch.<b>.remote=.`) | **Validated**: refused in US5.5 |
+| D4 | Upstream id after the fetch differs from the id shown when the user confirmed | **Adjusted**: no fast-forward to the new id. GitMiro returns a new preview (new id, incoming commits) and asks for an explicit confirmation of that exact id; that confirmation fast-forwards without fetching again (no fetch/confirm loop). A confirmed id is never silently replaced |
+| D5 | Remotes with several push destinations (several `url` or `pushurl`) | **Validated**: push refused, destinations listed |
+| D6 | Normal push with the lease on the shown remote id (compare-and-swap) | **Validated only with a prior proof that the expected remote id is an ancestor of the source id**: a lease alone does not make a push a fast-forward. The expected remote id must come from the real push destination (not the fetch URL's tracking ref when they differ). When the ancestry cannot be proven, the push is refused |
+| D7 | Force-with-lease confirmation | **Adjusted**: the user types the exact remote branch name; the commits that will no longer be reachable from that branch are listed; initial focus on Cancel |
+| D8 | Local branch moved after the dialog opened | **Validated**: push refused (stale) |
+| D9 | Keyboard shortcuts Ctrl+U / Ctrl+P | **Validated**: open the dialogs, never act directly |
+| D10 | Upstream after publish | **Validated**: opt-in checkbox, unchecked; set after a confirmed push |
+| D11 | Hooks | **Validated**: `pre-push`, `post-merge`, `reference-transaction` run; no `--no-verify` |
+| D12 | Unknown remote state | **Validated**: read-only "Check the remote", no automatic re-push |
+| D13 | Scope of the UI | **Validated**: current branch only |
+
+Further rulings:
+
+- **`merge.verifySignatures`** is never turned off silently: the fast-forward does not pass `--no-verify-signatures`
+  (section 5.2 and probe 10 are superseded on this point). When the policy is on (config or
+  `branch.<b>.mergeOptions`), Git checks the signature of the incoming tip and its refusal is reported as such.
+- **`submodule.recurse=false`** is integrated only after a test proves its effect (GM-97).
+- **`push.negotiate=false`**: its study moves to GM-98.
+- **Cancellation** concerns the network phase. The local fast-forward is never stopped on a cancel request: GitMiro
+  waits for Git's real result and the IPC contract shows that phase as not cancellable.
 
 No blocker found. Nothing in this task changed product code, Git state outside throwaway directories, the Kotlin
 repositories, Gitnuro, or `~/gm76`.
