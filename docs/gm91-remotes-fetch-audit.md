@@ -253,3 +253,55 @@ repositories where ids are compared.
 
 No blocker found. Nothing in this task changed product code, Git state outside throwaway directories, the Kotlin
 repositories, or `~/gm76`.
+
+## 8. Owner decisions after the audit (13 December 2026, applied from GM-92)
+
+The five default decisions of section 7.5 are approved. The owner added the following; they amend sections 5.1 to 5.8
+for T5.4.2 to T5.4.5. GM-91 itself stays closed.
+
+1. **No implicit tags (GM-93).** Fetch also passes `--no-tags`, with `--no-prune-tags`: `remote.<name>.tagOpt` and
+   Git's tag auto-following are overridden, so a fetch never creates or moves a tag. The fetch result then reports no
+   new tags (5.8 "new tags" no longer applies). A refspec writing to `refs/tags/` is already refused by 5.3.
+2. **Names containing `/`.** Existing remotes with such names are read and listed. Any mutation, fetch or prune of a
+   remote whose namespace isolation cannot be guaranteed (item 3) is refused; GitMiro never creates such a name (5.1).
+3. **Namespace collisions**, whoever created the remotes (GitMiro, Git, another tool). A remote's namespace is
+   `refs/remotes/<name>/`; it writes to the destinations of its positive refspecs. Two remotes collide when their
+   namespaces nest (`a` and `a/b`), or when a destination of one (exact ref, or the prefix before `*`) falls into the
+   namespace of the other, or a pattern destination's prefix contains it. Comparisons ignore case (one ref folder on
+   Windows and macOS). A colliding remote is shown with the names it collides with; fetch, prune and remove are
+   refused for it. Adding a remote is refused when its name equals an existing one ignoring case, when its namespace
+   collides, when `refs/remotes/<name>/` already holds refs, or when settings already name it
+   (`branch.*.remote`, `branch.*.pushremote`, `remote.pushDefault`): the new remote would silently adopt them.
+4. **Several URLs and existing refspecs are preserved.** GitMiro never writes a refspec (add lets Git write the
+   default one; edit and remove leave them). Edit is refused for a remote with several URLs or several push URLs
+   instead of rewriting part of the list; its other settings and their order stay byte-identical (tested).
+5. **No raw secret over IPC; a masked value is never a real URL.** Every URL leaving Rust is redacted: the user-info
+   (`https://***@host`) and, beyond the audit's known limit, the query string and fragment of a `scheme://` URL
+   (`?***`). Error and success messages replace every known raw URL by its redacted form, then apply
+   `redact_url_credentials`. On edit, a field sent back equal to the redacted form of the stored value means "keep the
+   stored value"; any other value containing `***` is refused ("type the full URL").
+6. **Effects of `git remote remove <name>`** (Git 2.51 and 2.43, checked by the GM-92 tests on throwaway repositories):
+   - it deletes the refs under `refs/remotes/` that a positive refspec of the remote maps to, `refs/remotes/<name>/HEAD`
+     included, except those a negative refspec excludes (they stay, as leftovers) and those another remote's refspec
+     also maps to; it never deletes a ref outside `refs/remotes/` (local branches and tags stay);
+   - for every branch whose effective `branch.<b>.remote` is the remote, it unsets `branch.<b>.remote` and
+     `branch.<b>.merge` in the repository's own config, each only when that file holds exactly one value (a key with
+     several values is left whole, silently; the other key is still unset); same for `branch.<b>.pushremote`;
+   - it removes every `[remote "<name>"]` section of the repository's own config, and unsets `remote.pushDefault` when
+     its effective value is the remote and comes from the repository's config (a global or system value is only
+     warned about);
+   - settings in other files (global, system, included files) stay and keep naming a missing remote;
+   - order: branch settings, then refs, then the section: a failure part-way leaves a partial state.
+   GitMiro therefore refuses remove for a remote defined outside the repository's own config (included file,
+   worktree, global, system, command line), with a refspec writing outside its namespace, or colliding with another
+   remote; it shows the exact refs (with ids) and settings Git will remove, and those it will leave, in the
+   confirmation; after Git ran it reads everything again and reports what was really removed (old ids kept), never a
+   rollback.
+7. **Config-driven programs are a documented trust boundary, not an isolation.** Even with the protections of 5.5
+   (`GIT_ALLOW_PROTOCOL`, `--upload-pack=git-upload-pack`, `--no-recurse-submodules`), a repository's own config can
+   still make Git run programs (`core.sshCommand`, `credential.helper`, hooks, filters, `core.fsmonitor` outside the
+   commands that override it). GitMiro does not claim to isolate an untrusted repository: opening it and running a
+   Git command in it runs what its config names, with the user's rights. Remote CRUD (GM-92) spawns only
+   `git config`, `git for-each-ref`, `git check-ref-format`, `git hash-object` and `git remote add/set-url/remove/
+   get-url`, none of which contacts a remote; `git remote remove` deletes refs, so it runs the repository's
+   `reference-transaction` hook if one exists, as any ref change does.
