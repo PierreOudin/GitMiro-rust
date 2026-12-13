@@ -14,6 +14,13 @@ can change and restore Git configuration between checks, so the observation
 must not yet authorize a push: the invocation must first be pinned to the
 verified destination under that race.
 
+`push_analyze_graph` compares two local IDs, disables replace refs, refuses
+shallow repositories and graft files, and reports the count and first 50 IDs
+reachable from the supplied remote ID but not the source. It does not prove
+that the supplied ID was observed on the server or protect against changes to
+shallow/graft files by another process during analysis. It is not yet a push
+authorization.
+
 Windows: `cargo clippy --all-targets -- -D warnings` and the three
 `push::tests` passed. This is preparation; it is not an authorization to push.
 Safe execution and leases,

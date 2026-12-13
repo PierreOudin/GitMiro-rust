@@ -2683,6 +2683,24 @@ async fn push_local_preview(
     .await
 }
 
+/// Compares two local commit IDs; no remote state is implied.
+#[tauri::command]
+async fn push_analyze_graph(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    source_id: String,
+    remote_id: String,
+) -> Result<push::GraphAnalysis, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not analyze push history",
+        move |root| push::analyze_graph(root, &source_id, &remote_id),
+    )
+    .await
+}
+
 /// Explicitly checks one push destination without changing remote or local refs.
 #[tauri::command]
 async fn push_observe_remote(
@@ -2914,6 +2932,7 @@ pub fn run() {
             cancel_fetch,
             pull_preview,
             push_local_preview,
+            push_analyze_graph,
             push_observe_remote,
             pull_branch,
             confirm_pull,

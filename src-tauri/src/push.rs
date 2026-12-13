@@ -2,7 +2,7 @@
 use crate::{
     CLONE_PROTOCOLS, Collect, Stop,
     branches::{self, Head},
-    execute, fetch, git_output, is_object_id, network_error, remotes,
+    execute, fetch, git_in, git_output, is_object_id, network_error, remotes, stdout_text,
 };
 use serde::Serialize;
 use std::{
@@ -31,6 +31,88 @@ pub(crate) struct RemoteObservation {
     destination: String,
     /// `None` means no matching ref was announced by a successfully queried server.
     observed_id: Option<String>,
+}
+
+/// Local graph analysis; the supplied ID is not a server observation.
+#[derive(Debug, Serialize)]
+pub(crate) struct GraphAnalysis {
+    remote_is_ancestor: bool,
+    lost_count: usize,
+    lost_ids: Vec<String>,
+}
+
+pub(crate) fn analyze_graph(
+    root: &Path,
+    source_id: &str,
+    remote_id: &str,
+) -> Result<GraphAnalysis, String> {
+    if !is_object_id(source_id) || !is_object_id(remote_id) {
+        return Err("Invalid commit ID".to_owned());
+    }
+    if std::env::var_os("GIT_GRAFT_FILE").is_some() {
+        return Err("Cannot prove ancestry with an alternate graft file".to_owned());
+    }
+    let shallow = git_output(root, &["rev-parse", "--is-shallow-repository"])?;
+    if !shallow.status.success() || stdout_text(&shallow) != "false" {
+        return Err("Cannot prove ancestry in a shallow repository".to_owned());
+    }
+    let path = git_output(root, &["rev-parse", "--git-path", "info/grafts"])?;
+    if !path.status.success() {
+        return Err("Cannot inspect grafts".to_owned());
+    }
+    let grafts = root.join(stdout_text(&path));
+    match std::fs::metadata(grafts) {
+        Ok(_) => return Err("Cannot prove ancestry with grafts configured".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(_) => return Err("Cannot inspect grafts".to_owned()),
+    }
+    let (result, _) = execute(
+        git_in(
+            root,
+            &[
+                "--no-replace-objects",
+                "merge-base",
+                "--is-ancestor",
+                "--end-of-options",
+                remote_id,
+                source_id,
+            ],
+        ),
+        Collect::default(),
+    )?;
+    let remote_is_ancestor = match result.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return Err("Cannot prove ancestry; the commit objects may be missing".to_owned()),
+    };
+    let (result, _) = execute(
+        git_in(
+            root,
+            &[
+                "--no-replace-objects",
+                "rev-list",
+                "--topo-order",
+                remote_id,
+                "--not",
+                source_id,
+                "--",
+            ],
+        ),
+        Collect::default(),
+    )?;
+    if !result.status.success() {
+        return Err("Cannot enumerate the remote history".to_owned());
+    }
+    let text = std::str::from_utf8(&result.stdout).map_err(|_| "Invalid Git history output")?;
+    let ids: Vec<_> = text.lines().collect();
+    if ids.iter().any(|id| !is_object_id(id)) {
+        return Err("Invalid Git history output".to_owned());
+    }
+    Ok(GraphAnalysis {
+        remote_is_ancestor,
+        lost_count: ids.len(),
+        lost_ids: ids.into_iter().take(50).map(str::to_owned).collect(),
+    })
 }
 
 /// Explicit, read-only observation. Tokens and effective URL are checked before and after the network call.
@@ -166,7 +248,7 @@ pub(crate) fn local_preview(
 
 #[cfg(test)]
 mod tests {
-    use super::{local_preview, observe};
+    use super::{analyze_graph, local_preview, observe};
     use crate::{fetch::Context, regression_tests::TempRepo, test_dirs::TempDir};
     use std::{
         sync::{Mutex, atomic::AtomicBool},
@@ -217,6 +299,28 @@ mod tests {
                 .unwrap_err()
                 .contains("rewritten again")
         );
+    }
+
+    #[test]
+    fn graph_analysis_ignores_replace_and_refuses_grafts_and_missing_objects() {
+        let repo = TempRepo::new();
+        repo.commit_file("file", "one", "one");
+        let base = repo.text(&["rev-parse", "HEAD"]).trim().to_owned();
+        repo.commit_file("file", "two", "two");
+        let next = repo.text(&["rev-parse", "HEAD"]).trim().to_owned();
+        let forward = analyze_graph(&repo.path, &next, &base).unwrap();
+        assert!(forward.remote_is_ancestor);
+        assert_eq!(forward.lost_count, 0);
+        repo.git(&["replace", &next, &base]);
+        let rewind = analyze_graph(&repo.path, &base, &next).unwrap();
+        assert!(!rewind.remote_is_ancestor);
+        assert_eq!(rewind.lost_ids, vec![next.clone()]);
+        assert!(analyze_graph(&repo.path, &base, &"0".repeat(base.len())).is_err());
+        std::fs::write(repo.path.join(".git/info/grafts"), "").unwrap();
+        assert!(analyze_graph(&repo.path, &base, &next).is_err());
+        std::fs::remove_file(repo.path.join(".git/info/grafts")).unwrap();
+        std::fs::write(repo.path.join(".git/shallow"), format!("{base}\n")).unwrap();
+        assert!(analyze_graph(&repo.path, &base, &next).is_err());
     }
 
     #[test]
