@@ -5,7 +5,7 @@
 // temporary directory (docs/gm89/e2e-workdir.mjs), removed only after a fully passing run.
 // usage: node docs/gm95/e2e-story.mjs <exe> <shotsDir>
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -414,6 +414,32 @@ try {
   check("history and branches read again: new commit shown, main ahead 1 behind 1", await waitFor(`document.querySelector('.history-panel')?.textContent.includes('Draft kept across fetches')
     && ${refItem("main")}?.textContent.includes('↑1') && ${refItem("main")}?.textContent.includes('↓1')`));
   check("draft cleared by the commit only", await ev("return document.getElementById('commit-message').value === ''"));
+  check("focus on the result after a mouse cancel", (await active()) === "fetch-summary", await active());
+
+  // 8b. The fetch ends while a commit runs (a slow pre-commit hook): the commit keeps its status line and focus, and
+  // the fetch's refresh waits for it (Code Review findings 2, 3, 5).
+  const hook = join(repo, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, "#!/bin/sh\nsleep 4\n");
+  writeFileSync(join(repo, "b.txt"), "b\n");
+  await ev(`${button(".remotes-group > .branch-actions", "Reload")}.click()`);
+  await selectRemote("slow");
+  await ev(`${button(".remote-details", "Fetch…")}.click()`);
+  await waitFor(fetchDialogReady);
+  await ev(`${submit}.click()`);
+  await waitFor("document.getElementById('fetch-cancel')");
+  await ev(`document.querySelector('[aria-label="Stage b.txt"]').click()`);
+  await waitFor("document.querySelector('[aria-label=\"Unstage b.txt\"]')");
+  await type("commit-message", "Committed while a fetch ended");
+  await press("Enter", 2); // Ctrl+Enter
+  check("commit running (hook)", await waitFor("document.querySelector('.titlebar [role=status]')?.textContent === 'Committing…'"));
+  await ev("document.getElementById('fetch-cancel').click()");
+  check("fetch ended during the commit", await fetchDone() && git("log", "-1", "--format=%s").trim() !== "Committed while a fetch ended");
+  check("commit status line not replaced by the fetch summary", !(await activity()).startsWith("Fetch cancelled"), await activity());
+  check("commit done, its status and focus kept", await waitFor("document.querySelector('.titlebar [role=status]')?.textContent.startsWith('Committed')", 20000)
+    && await waitFor("document.activeElement?.id === 'commit-message'"), `${await activity()} / ${await active()}`);
+  check("deferred refresh: history and branches read again", await waitFor(`document.querySelector('.history-panel')?.textContent.includes('Committed while a fetch ended')
+    && ${refItem("main")}?.textContent.includes('↑2')`));
+  rmSync(hook);
   await mouseClick(button(".fetch-panel", "Dismiss"));
   check("Dismiss by mouse: focus on Add remote", await waitFor("!document.querySelector('.fetch-panel') && document.activeElement?.id === 'remote-add'"));
 

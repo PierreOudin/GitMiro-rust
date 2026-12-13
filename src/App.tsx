@@ -23,7 +23,7 @@ import {
   runBranchMutation,
   trackingName,
 } from "./branches";
-import { type RemotePrompt, FetchDialog, FetchPanel, RemoteDetails, RemoteDialog } from "./RemoteActions";
+import { type RemotePrompt, FETCH_RUNNING, FetchDialog, FetchPanel, RemoteDetails, RemoteDialog } from "./RemoteActions";
 import {
   type FetchPrompt,
   type FetchRun,
@@ -392,6 +392,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const remoteOpenerRef = useRef<HTMLElement | null>(null);
   const fetchOpenerRef = useRef<HTMLElement | null>(null);
   const fetchingRef = useRef(false);
+  const pendingFetchRefreshRef = useRef<string | null>(null);
   const [remoteGuard] = useState(createRequestGuard);
   const fetching = isRunning(fetchRun);
 
@@ -925,29 +926,47 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     focusTargetRef.current = () => document.getElementById("fetch-cancel");
     const update = (change: (shown: FetchRun) => FetchRun | null) =>
       setFetchRun((shown) => shown?.operationId === run.operationId ? change(shown) : shown);
+    let summary = "";
     try {
       const report = await runFetch(invoke as Invoke, listen as Listen, run, prompt.snapshot.token,
         (event) => update((shown) => applyProgress(shown, event)));
       update((shown) => ({ ...shown, report }));
-      setActivity(fetchSummary(report).text);
+      summary = fetchSummary(report).text;
     } catch (error) {
       update((shown) => ({ ...shown, error: String(error) }));
-      setActivity("");
     } finally {
       fetchingRef.current = false;
     }
+    // An action still running (staging, commit, branch action) keeps its status line and focus, and the refresh waits
+    // for it: a branch list read now could replace the newer one it reads, and staging reads no history refs.
+    if (changingStatusRef.current || committingRef.current || openingRef.current) {
+      pendingFetchRefreshRef.current = path;
+      return;
+    }
+    setActivity(summary);
     focusTargetRef.current = () => document.getElementById("fetch-summary") ?? document.getElementById("fetch-retry");
+    refreshAfterFetch(path);
+  }
+
+  function refreshAfterFetch(path: string) {
     void loadRemotes(path);
     void loadBranches(path);
     void reloadRepository(path);
   }
+
+  // A fetch that ended while another action ran: read everything again once that action is done.
+  useEffect(() => {
+    const path = pendingFetchRefreshRef.current;
+    if (!path || opening || committing || changingStatus) return;
+    pendingFetchRefreshRef.current = null;
+    if (repositoryPathRef.current === path) refreshAfterFetch(path);
+  }, [opening, committing, changingStatus]);
 
   function cancelFetch() {
     const run = fetchRun;
     if (!run || !isRunning(run) || run.cancelling) return;
     setFetchRun({ ...run, cancelling: true });
     setActivity("Cancelling the fetch…");
-    focusTargetRef.current = () => document.getElementById("fetch-cancel");
     void invoke("cancel_fetch", { operationId: run.operationId }).catch(() => {
       // A cancel that cannot be sent leaves the fetch running: Cancel is offered again.
       setFetchRun((shown) => shown?.operationId === run.operationId ? { ...shown, cancelling: false } : shown);
@@ -1387,11 +1406,11 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
             </div>
             <div className="actions">
               <button className="button button-secondary" onClick={openClonePrompt} disabled={opening || changingStatus || committing || fetching}
-                title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}>
+                title={fetching ? FETCH_RUNNING : undefined}>
                 Clone
               </button>
               <button className="button button-secondary" onClick={() => void openRepository()} disabled={opening || changingStatus || committing || fetching}
-                title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}>
+                title={fetching ? FETCH_RUNNING : undefined}>
                 {opening ? "Opening…" : "Open another"}
               </button>
             </div>
@@ -1426,7 +1445,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                       id="remote-add"
                       className="status-action"
                       type="button"
-                      title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}
+                      title={fetching ? FETCH_RUNNING : undefined}
                       disabled={branchBusy || fetching || !remotes}
                       onClick={(event) => openRemoteDialog("add", null, event.currentTarget)}
                     >
@@ -1435,7 +1454,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                     <button
                       className="status-action"
                       type="button"
-                      title={fetching ? "A fetch is running: wait for it to finish or cancel it." : undefined}
+                      title={fetching ? FETCH_RUNNING : undefined}
                       disabled={branchBusy || fetching || !remotes?.remotes.length}
                       onClick={(event) => openFetchDialog(null, event.currentTarget)}
                     >

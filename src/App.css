@@ -993,7 +993,8 @@
   outline-offset: 1px;
 }
 
-.status-action:disabled {
+.status-action:disabled,
+.status-action[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }

@@ -368,8 +368,13 @@ fn last<'a>(entries: &'a [Entry], key: &str) -> Option<&'a Entry> {
     entries.iter().rev().find(|entry| entry.key == key)
 }
 
+/// A setting as the page may see it: Git accepts a URL as the value of `branch.<b>.remote` or `remote.pushDefault`.
 fn show(entry: &Entry) -> String {
-    format!("{} = {}", entry.key, entry.value.as_deref().unwrap_or(""))
+    format!(
+        "{} = {}",
+        entry.key,
+        redact(entry.value.as_deref().unwrap_or(""))
+    )
 }
 
 fn show_kept(entry: &Entry) -> String {

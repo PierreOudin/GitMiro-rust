@@ -367,9 +367,10 @@ try {
   check("staging and the commit box stay available", await ev("return !document.getElementById('commit-message').disabled"));
   await shot("6-fetch-running");
   await press("Enter");
-  check("cancel requested: shown until Rust confirms", await waitFor("document.querySelector('.fetch-panel')?.textContent.includes('Cancel') && (document.getElementById('fetch-summary') || document.getElementById('fetch-cancel')?.disabled)"));
+  check("cancel requested: shown until Rust confirms", await waitFor("document.querySelector('.fetch-panel')?.textContent.includes('Cancel') && (document.getElementById('fetch-summary') || document.getElementById('fetch-cancel')?.getAttribute('aria-disabled') === 'true')"));
   check("cancelled", await fetchDone() && (await text(".fetch-panel")).includes("Fetch cancelled") && (await text(".fetch-panel")).includes("slow cancelled while running"), await text(".fetch-panel"));
   check("cancel changed no local state", local() === before && remoteRefs("slow") === "");
+  check("focus moves to the result after a keyboard cancel", (await active()) === "fetch-summary", await active());
   check("Open another available again", await ev(`return !${button(".repository-toolbar", "Open another")}.disabled`));
 
   // Themes: the same sidebar in the light and dark presets (preview only, nothing saved).

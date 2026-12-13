@@ -21,7 +21,7 @@ function showModal(dialog: HTMLDialogElement | null) {
   dialog?.showModal();
 }
 
-const FETCH_RUNNING = "A fetch is running: wait for it to finish or cancel it.";
+export const FETCH_RUNNING = "A fetch is running: wait for it to finish or cancel it.";
 
 /** Shown under the selected remote of the sidebar: its settings, why an action is refused, and every action. */
 export function RemoteDetails({ remote, busy, fetching, onAction, onFetch }: {
@@ -230,7 +230,8 @@ export function FetchPanel({ run, onCancel, onRetry, onClose }: {
       {running && <>
         <p role="status">{progressText(run)}</p>
         <progress aria-label={progressText(run)} />
-        <button id="fetch-cancel" className="status-action" type="button" disabled={run.cancelling} onClick={onCancel}>
+        {/* Kept focusable while cancelling (a disabled button drops the focus): the click is ignored then. */}
+        <button id="fetch-cancel" className="status-action" type="button" aria-disabled={run.cancelling} onClick={onCancel}>
           {run.cancelling ? "Cancelling…" : "Cancel fetch"}
         </button>
       </>}

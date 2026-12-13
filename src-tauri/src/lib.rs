@@ -2565,9 +2565,7 @@ async fn add_remote(
     url: String,
     push_url: Option<String>,
 ) -> Result<remotes::Remotes, String> {
-    let app = state.inner().clone();
-    in_open_repository(state, path, true, "Could not add the remote", move |root| {
-        no_fetch_running(&app)?;
+    change_remotes(state, path, "Could not add the remote", move |root| {
         remotes::add(root, &token, &name, &url, push_url.as_deref())
     })
     .await
@@ -2583,17 +2581,9 @@ async fn update_remote(
     url: String,
     push_url: Option<String>,
 ) -> Result<remotes::Remotes, String> {
-    let app = state.inner().clone();
-    in_open_repository(
-        state,
-        path,
-        true,
-        "Could not change the remote",
-        move |root| {
-            no_fetch_running(&app)?;
-            remotes::update(root, &token, &name, &url, push_url.as_deref())
-        },
-    )
+    change_remotes(state, path, "Could not change the remote", move |root| {
+        remotes::update(root, &token, &name, &url, push_url.as_deref())
+    })
     .await
 }
 
@@ -2605,17 +2595,24 @@ async fn remove_remote(
     token: String,
     name: String,
 ) -> Result<String, String> {
+    change_remotes(state, path, "Could not remove the remote", move |root| {
+        remotes::remove(root, &token, &name)
+    })
+    .await
+}
+
+/// A remote add, edit or remove: under the mutation lock, and refused while a fetch runs (`no_fetch_running`).
+async fn change_remotes<T: Send + 'static>(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    failure: &'static str,
+    change: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let app = state.inner().clone();
-    in_open_repository(
-        state,
-        path,
-        true,
-        "Could not remove the remote",
-        move |root| {
-            no_fetch_running(&app)?;
-            remotes::remove(root, &token, &name)
-        },
-    )
+    in_open_repository(state, path, true, failure, move |root| {
+        no_fetch_running(&app)?;
+        change(root)
+    })
     .await
 }
 

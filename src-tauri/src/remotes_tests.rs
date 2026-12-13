@@ -904,6 +904,31 @@ fn removes_exactly_what_the_confirmation_showed() {
     );
 }
 
+/// GM-95 review: Git accepts a URL as a `branch.<b>.remote` value; the removal preview and summary list such values.
+#[test]
+fn never_shows_a_url_named_by_a_setting_the_removal_lists() {
+    let repo = repo_with_work();
+    repo.git(&["remote", "add", "origin", "https://example.invalid/o.git"]);
+    let url = format!("https://u:{SECRET}@example.invalid/r.git?token={SECRET}");
+    repo.git(&["config", "branch.main.remote", &url]);
+    repo.git(&["config", "--add", "branch.main.remote", "origin"]);
+    let remotes = list(&repo.path).unwrap();
+    let removal = &remote(&remotes, "origin").removal;
+    assert_eq!(
+        removal.kept_settings,
+        [
+            "branch.main.remote = https://***@example.invalid/r.git?*** (repository config)",
+            "branch.main.remote = origin (repository config)",
+        ]
+    );
+
+    let summary = remove(&repo.path, &remotes.token, "origin").unwrap();
+    assert!(summary.contains("Still naming 'origin'"), "{summary}");
+    for shown in [serde_json::to_string(&remotes).unwrap(), summary] {
+        assert!(!shown.contains(SECRET), "{shown}");
+    }
+}
+
 #[test]
 fn refuses_removals_whose_effects_are_not_bounded() {
     let repo = repo_with_work();

@@ -1059,12 +1059,14 @@ fn waits_for_the_mutation_lock_and_blocks_remote_changes_while_it_runs() {
 }
 
 /// Two IPC calls started together: a fetch (slot, then the mutation lock) and a remote add (the mutation lock, then the
-/// slot check, as `add_remote` in lib.rs). Whatever the order, they never both go through.
+/// slot check, as `add_remote` in lib.rs). Whatever the order, they never both go through. The remote never answers,
+/// so the fetch still runs when the add is tried, however the threads are scheduled; the add then cancels it.
 #[test]
 fn a_fetch_and_a_remote_change_started_together_never_both_go_through() {
     let up = Upstream::new();
     let repo = repo_with_work();
-    repo.git(&["remote", "add", "origin", up.url()]);
+    let silent = format!("http://127.0.0.1:{}/x.git", local_server(None));
+    repo.git(&["remote", "add", "origin", &silent]);
     for round in 0..8 {
         let app = crate::AppState::default();
         let shown = token(&repo);
@@ -1090,9 +1092,20 @@ fn a_fetch_and_a_remote_change_started_together_never_both_go_through() {
             });
             let adder = scope.spawn(|| {
                 barrier.wait();
-                let _mutation = app.0.mutation.lock().unwrap();
-                crate::no_fetch_running(&app)?;
-                crate::remotes::add(&repo.path, &shown, &format!("r{round}"), up.url(), None)
+                let added = {
+                    let _mutation = app.0.mutation.lock().unwrap();
+                    crate::no_fetch_running(&app).and_then(|()| {
+                        crate::remotes::add(
+                            &repo.path,
+                            &shown,
+                            &format!("r{round}"),
+                            up.url(),
+                            None,
+                        )
+                    })
+                };
+                app.0.fetches.cancel("op");
+                added
             });
             (fetcher.join().unwrap(), adder.join().unwrap())
         });
