@@ -103,10 +103,14 @@ pub(crate) struct Branches {
     pub(crate) token: String,
 }
 
-struct State {
-    branches: Branches,
+pub(crate) struct State {
+    pub(crate) branches: Branches,
     /// Unmerged index entries (a conflict, even without a merge in progress).
-    conflicts: bool,
+    pub(crate) conflicts: bool,
+    /// Status records of tracked files: staged or unstaged changes, conflicts included (GM-97).
+    pub(crate) tracked_changes: usize,
+    /// Untracked files (ignored ones are not counted).
+    pub(crate) untracked: usize,
     /// Why the working tree could not be fingerprinted: every mutation is then refused.
     unverifiable: Option<String>,
     /// Every `branch.<name>.*` setting by branch name, also for a name no branch has (left by a failed rename or
@@ -185,7 +189,7 @@ pub(crate) fn list(root: &Path) -> Result<Branches, String> {
     Ok(read(root)?.branches)
 }
 
-fn read(root: &Path) -> Result<State, String> {
+pub(crate) fn read(root: &Path) -> Result<State, String> {
     let head = head(root)?;
     let config = branch_config(root)?;
     let (local, remote) = refs(root, &head, &config)?;
@@ -210,6 +214,7 @@ fn read(root: &Path) -> Result<State, String> {
         .unstaged
         .iter()
         .any(|entry| entry.kind == crate::StatusKind::Conflicting);
+    let (tracked_changes, untracked) = changes(&status);
     let (token, unverifiable) = match fingerprint(root, &status) {
         Ok(fingerprint) => {
             let mut snapshot = status;
@@ -231,9 +236,29 @@ fn read(root: &Path) -> Result<State, String> {
             token,
         },
         conflicts,
+        tracked_changes,
+        untracked,
         unverifiable,
         config,
     })
+}
+
+/// Counts the records of `git status --porcelain=v2 -z`: tracked changes (`1`, `2`, `u`) and untracked files (`?`).
+fn changes(status: &[u8]) -> (usize, usize) {
+    let (mut tracked, mut untracked) = (0, 0);
+    let mut records = status.split(|byte| *byte == 0);
+    while let Some(record) = records.next() {
+        match record.first() {
+            Some(b'1' | b'u') => tracked += 1,
+            Some(b'2') => {
+                records.next(); // the original path of a rename
+                tracked += 1;
+            }
+            Some(b'?') => untracked += 1,
+            _ => {}
+        }
+    }
+    (tracked, untracked)
 }
 
 /// Every `branch.<name>.<variable>` entry from every config file Git reads, in its order. The pattern is fixed: names
@@ -536,16 +561,23 @@ fn tracking(refname: &str, track: &str) -> Upstream {
 }
 
 /// Reads the repository again under the mutation lock and refuses anything a branch switch must not run on.
-fn checked(root: &Path, token: &str) -> Result<State, String> {
+pub(crate) fn checked(root: &Path, token: &str) -> Result<State, String> {
     let state = read(root)?;
+    if state.unverifiable.is_none() && state.branches.token != token {
+        return Err(STALE.to_owned());
+    }
+    refusal(root, &state)?;
+    Ok(state)
+}
+
+/// Why a branch action, or a pull (GM-97), must not run on `state`: unverifiable local changes, an operation in
+/// progress, unresolved conflicts.
+pub(crate) fn refusal(root: &Path, state: &State) -> Result<(), String> {
     if let Some(error) = &state.unverifiable {
         return Err(format!(
             "The local changes could not be checked ({error}), so the action cannot be confirmed safely. Nothing was \
              changed"
         ));
-    }
-    if state.branches.token != token {
-        return Err(STALE.to_owned());
     }
     let markers = [
         ("MERGE_HEAD", "A merge"),
@@ -574,7 +606,7 @@ fn checked(root: &Path, token: &str) -> Result<State, String> {
                 .to_owned(),
         );
     }
-    Ok(state)
+    Ok(())
 }
 
 /// Refuses leaving a detached HEAD whose commits no branch, tag or remote-tracking ref keeps (only the reflog would).

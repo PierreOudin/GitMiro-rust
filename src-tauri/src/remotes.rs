@@ -355,6 +355,34 @@ fn tracked(refspecs: &[String], refname: &str) -> bool {
         .any(|excluded| capture(excluded, &source).is_some())
 }
 
+/// The remote-tracking ref a fetch with `refspecs` writes for the remote ref `source` (GM-97): `Ok(None)` when no
+/// positive refspec maps it or a negative one excludes it, `Err` when several map it to different refs. Computed here
+/// because Git's `%(upstream)` ignores negative refspecs (measured on 2.51).
+pub(crate) fn tracking_ref(refspecs: &[String], source: &str) -> Result<Option<String>, String> {
+    if refspecs
+        .iter()
+        .filter_map(|spec| spec.strip_prefix('^'))
+        .any(|excluded| capture(excluded, source).is_some())
+    {
+        return Ok(None);
+    }
+    let mut destinations: Vec<String> = positive(refspecs)
+        .filter_map(|(pattern, destination)| {
+            capture(pattern, source).map(|matched| destination.replacen('*', matched, 1))
+        })
+        .collect();
+    destinations.sort();
+    destinations.dedup();
+    match &destinations[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        several => Err(format!(
+            "the remote's refspecs map '{source}' to several refs ({})",
+            several.join(", ")
+        )),
+    }
+}
+
 fn is_true(value: Option<&str>) -> bool {
     value.is_none_or(|value| {
         matches!(

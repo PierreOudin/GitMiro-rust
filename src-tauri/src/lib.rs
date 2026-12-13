@@ -20,6 +20,7 @@ mod branches;
 mod conflict_blocks;
 mod conflict_side;
 mod fetch;
+mod pull;
 mod remotes;
 mod reveal;
 mod settings;
@@ -2063,8 +2064,10 @@ struct AppStateInner {
     /// Set by `cancel_clone`, cleared when a clone starts.
     // ponytail: one flag, so a cancel stops every clone in progress; the page runs one clone at a time.
     clone_cancelled: AtomicBool,
-    /// The fetch in progress (one at a time) and its cancel flag (GM-93).
+    /// The fetch or pull in progress (one at a time) and its cancel flag (GM-93, GM-97).
     fetches: fetch::Fetches,
+    /// The fetched upstream id a pull waits to have confirmed (GM-97): one at a time, replaced by the next pull.
+    pending_pull: Mutex<Option<pull::Pending>>,
 }
 
 impl AppState {
@@ -2140,7 +2143,7 @@ fn cancel_clone(state: tauri::State<'_, AppState>) {
 }
 
 /// Runs `action` on the open repository's root (see `AppState::open_root`) off the async runtime. `mutates` serializes
-/// it with the other index and COMMIT_EDITMSG writers.
+/// it with the other index and COMMIT_EDITMSG writers, and refuses it while a pull runs (`no_pull_running`).
 async fn in_open_repository<T: Send + 'static>(
     state: tauri::State<'_, AppState>,
     path: String,
@@ -2157,6 +2160,9 @@ async fn in_open_repository<T: Send + 'static>(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         });
+        if mutates {
+            no_pull_running(&state)?;
+        }
         let root = state.open_root(&path)?;
         action(Path::new(&root))
     })
@@ -2170,12 +2176,21 @@ async fn persist_commit_message(
     path: String,
     message: String,
 ) -> Result<(), String> {
+    // Under the mutation lock, but not refused during a pull: a draft save touches neither the index nor a ref.
+    let app = state.inner().clone();
     in_open_repository(
         state,
         path,
-        true,
+        false,
         "Could not save commit message",
-        move |root| write_commit_message(root, &message),
+        move |root| {
+            let _mutation = app
+                .0
+                .mutation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            write_commit_message(root, &message)
+        },
     )
     .await
 }
@@ -2629,6 +2644,122 @@ fn no_fetch_running(state: &AppState) -> Result<(), String> {
     }
 }
 
+/// Index, branch and remote writers are refused while a pull runs (GM-97): it checked the repository once, fetches,
+/// then fast-forwards. Called under the mutation lock, which the pull takes for its checks and its fast-forward. Reads
+/// stay allowed.
+fn no_pull_running(state: &AppState) -> Result<(), String> {
+    if state.0.fetches.pull_running() {
+        Err("A pull is running: wait for it to finish. Nothing was changed".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+/// What the pull dialog shows for the current branch, from local refs only (GM-97). Writes nothing.
+#[tauri::command]
+async fn pull_preview(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<pull::Preview, String> {
+    in_open_repository(state, path, false, "Could not read the pull", pull::preview).await
+}
+
+/// Pulls the current branch `refname` (still at `expected_id`) fast-forward only, after fetching its upstream's remote
+/// (GM-97). `upstream_id` is the upstream id the dialog showed: when the fetch brings another one, nothing is merged
+/// and the report (`needs_confirmation`) is the new preview for `confirm_pull`. `operation_id` tags the
+/// `pull-progress` events and is what `cancel_fetch` names; the fetch and pull slot is shared with fetches.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // one IPC argument each, as the page sends them
+async fn pull_branch(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    branches_token: String,
+    remotes_token: String,
+    operation_id: String,
+    refname: String,
+    expected_id: String,
+    upstream_id: Option<String>,
+) -> Result<pull::Report, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let running = state.0.fetches.start_pull(&operation_id)?;
+        let root = state.open_root(&path)?;
+        let (report, pending) = pull::pull(
+            Path::new(&root),
+            &pull::Request {
+                branches_token: &branches_token,
+                remotes_token: &remotes_token,
+                refname: &refname,
+                expected_id: &expected_id,
+                upstream_id: upstream_id.as_deref(),
+            },
+            &operation_id,
+            &sync_context(&state, &running),
+            &mut |progress| {
+                let _ = app.emit("pull-progress", progress);
+            },
+        );
+        *state
+            .0
+            .pending_pull
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = pending;
+        Ok(report)
+    })
+    .await
+    .map_err(|error| format!("Could not pull: {error}"))?
+}
+
+/// Fast-forwards to `upstream_id`, the id a `pull_branch` of `operation_id` fetched and returned as
+/// `needs_confirmation`, without fetching again, once the repository still reads as it did then (GM-97).
+#[tauri::command]
+async fn confirm_pull(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    operation_id: String,
+    upstream_id: String,
+) -> Result<pull::Report, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let running = state.0.fetches.start_pull(&operation_id)?;
+        let root = state.open_root(&path)?;
+        let pending = state
+            .0
+            .pending_pull
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .filter(|pending| {
+                pending.operation_id == operation_id && pending.root == Path::new(&root)
+            })
+            .ok_or(
+                "Nothing waits for this confirmation any more: pull again. Nothing was changed",
+            )?;
+        Ok(pull::confirm(
+            Path::new(&root),
+            pending,
+            &upstream_id,
+            &sync_context(&state, &running),
+            &mut |progress| {
+                let _ = app.emit("pull-progress", progress);
+            },
+        ))
+    })
+    .await
+    .map_err(|error| format!("Could not pull: {error}"))?
+}
+
+fn sync_context<'a>(state: &'a AppState, running: &'a fetch::Running) -> fetch::Context<'a> {
+    fetch::Context {
+        git: git_command,
+        mutation: &state.0.mutation,
+        cancel: &running.cancel,
+        stall: GIT_CLONE_STALL_TIMEOUT,
+    }
+}
+
 /// Fetches the remote `remote`, or every remote when `None`, at the user's request only (GM-93). `prune` deletes the
 /// remote-tracking refs whose branch is gone, for this fetch only. `operation_id` is chosen by the page: it tags the
 /// `fetch-progress` events and is what `cancel_fetch` names. One fetch at a time.
@@ -2669,7 +2800,9 @@ async fn fetch_remotes(
 }
 
 /// Cancels the fetch `operation_id`: its running Git process tree is stopped and no other remote starts. Idempotent;
-/// another operation is never touched. `true` when that fetch was running.
+/// another operation is never touched. `true` when that fetch was running. A pull (GM-97) is cancelled the same way
+/// during its fetch and before its fast-forward; once the fast-forward has started (`pull-progress` with
+/// `cancellable: false`) the cancel is not applied and the pull reports Git's real result.
 #[tauri::command]
 fn cancel_fetch(state: tauri::State<'_, AppState>, operation_id: String) -> bool {
     state.0.fetches.cancel(&operation_id)
@@ -2731,6 +2864,9 @@ pub fn run() {
             remove_remote,
             fetch_remotes,
             cancel_fetch,
+            pull_preview,
+            pull_branch,
+            confirm_pull,
             load_settings,
             save_settings
         ])
