@@ -1,0 +1,24 @@
+test pull::tests::blocks_index_and_branch_writers_only_while_a_pull_runs ... ok
+test pull::tests::cancels_a_hanging_fetch_and_leaves_the_branch ... ok
+test pull::tests::keeps_configured_prune_off_and_other_branches_and_tags_untouched ... ok
+test pull::tests::asks_for_a_new_confirmation_when_the_remote_moved_since_shown ... ok
+test pull::tests::fast_forwards_exactly_to_the_fetched_id_and_touches_nothing_else ... ok
+test pull::tests::overrides_pull_and_merge_settings_that_would_widen_the_fast_forward ... ok
+test pull::tests::pulls_through_a_custom_single_refspec ... ok
+test pull::tests::cancels_only_before_the_fast_forward_starts ... ok
+test pull::tests::pulls_the_branch_of_a_linked_worktree ... ok
+test pull::tests::refuses_an_upstream_deleted_on_the_remote_even_with_its_tracking_ref_left ... ok
+test pull::tests::never_updates_submodules_even_when_configured_to ... ok
+test pull::tests::refuses_a_page_whose_tokens_or_upstream_changed_since_shown ... ok
+test pull::tests::reports_an_authentication_failure_without_any_secret ... ok
+test pull::tests::honours_the_signature_policy_and_reports_git_refusing ... ok
+test pull::tests::keeps_untracked_and_ignored_files_git_would_overwrite ... ok
+test pull::tests::reports_up_to_date_and_ahead_without_running_git_merge ... ok
+test pull::tests::refuses_diverged_and_unrelated_histories_but_reports_the_fetch ... ok
+test pull::tests::runs_hooks_and_reports_what_git_reached ... ok
+test pull::tests::refuses_after_the_fetch_when_the_repository_changed_meanwhile ... ok
+test pull::tests::refuses_a_confirmation_of_another_id_or_after_the_repository_changed ... ok
+test pull::tests::refuses_before_the_fetch_what_it_cannot_pull_safely ... ok
+test result: ok. 274 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 16.75s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

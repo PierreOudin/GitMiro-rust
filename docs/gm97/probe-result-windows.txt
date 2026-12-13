@@ -1,0 +1,28 @@
+git: git version 2.51.0.windows.1
+== P1 required refspec without destination: FETCH_HEAD first line, then a deleted upstream
+exit 0
+76e6683d97026dcc0cbdbbd1f8936084f116bcde [flag=]
+origin/main 76e6683d97026dcc0cbdbbd1f8936084f116bcde
+fatal: couldn't find remote ref refs/heads/gone
+exit 128
+remote-tracking refs unchanged
+== P2 negative refspec and %(upstream)
+upstream=refs/remotes/origin/main
+== P3 branch.main.mergeOptions=--squash with --ff-only, without and with --no-squash
+Squash commit -- not updating HEAD
+exit 0
+HEAD moved: no; staged: f
+exit 0
+HEAD moved: yes
+== P4 untracked file in the way: exit, ORIG_HEAD
+error: The following untracked working tree files would be overwritten by merge:
+	g.txt
+Please move or remove them before you merge.
+Aborting
+exit 1
+HEAD moved: no; ORIG_HEAD=9e8efa11b60871a6c93e9535e2e25d6d1b7ea1f2 (old 9e8efa11b60871a6c93e9535e2e25d6d1b7ea1f2)
+== P5 submodule.recurse=true: does merge --ff-only update the submodule worktree?
+exit 0
+override []: HEAD moved yes, submodule at S1
+exit 0
+override [-c submodule.recurse=false]: HEAD moved yes, submodule at S1
