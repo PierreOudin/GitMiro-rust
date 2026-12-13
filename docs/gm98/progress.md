@@ -5,6 +5,7 @@ an exact `refs/heads/` destination, resolves the single effective push URL and
 returns it redacted with branch and remote snapshot tokens. Its remote state is
 always `unknown`: it does not contact the server. It refuses URLs that would
 undergo another `insteadOf` rewrite when passed directly to Git.
+It also refuses mirror remotes and remotes selecting a custom VCS helper.
 
 `push_observe_remote` explicitly queries the effective push URL and exact ref
 using `ls-remote`, through the shared network slot. It checks the snapshots

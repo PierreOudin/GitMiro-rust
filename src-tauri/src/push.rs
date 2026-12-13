@@ -306,6 +306,19 @@ mod tests {
     }
 
     #[test]
+    fn preview_refuses_mirror_and_custom_vcs() {
+        let repo = TempRepo::new();
+        repo.commit_file("file", "one", "one");
+        repo.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+        repo.git(&["config", "remote.origin.mirror", "true"]);
+        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_err());
+        repo.git(&["config", "remote.origin.mirror", "false"]);
+        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_ok());
+        repo.git(&["config", "remote.origin.vcs", "helper"]);
+        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_err());
+    }
+
+    #[test]
     fn graph_analysis_ignores_replace_and_refuses_grafts_and_missing_objects() {
         let repo = TempRepo::new();
         repo.commit_file("file", "one", "one");

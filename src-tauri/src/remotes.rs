@@ -283,6 +283,30 @@ pub(crate) fn effective_urls(root: &Path, name: &str) -> Result<Vec<String>, Str
 /// The returned URL is secret and must never be serialized or logged without redaction.
 pub(crate) fn checked_push_url(root: &Path, state: &State, name: &str) -> Result<String, String> {
     find(state, name)?;
+    let mirror_key = format!("remote.{name}.mirror");
+    let vcs_key = format!("remote.{name}.vcs");
+    if state.entries.iter().any(|entry| entry.key == vcs_key) {
+        return Err("The remote selects a custom VCS helper".to_owned());
+    }
+    if let Some(entry) = state
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| entry.key == mirror_key)
+    {
+        let value = entry.value.as_deref().unwrap_or("true");
+        let is_false = matches!(
+            value.to_ascii_lowercase().as_str(),
+            "false" | "no" | "off" | "0" | ""
+        );
+        if !is_false {
+            // Refuse true as well as invalid or unusual values; no mirror must run from this path.
+            return Err(
+                "The remote is configured for mirroring or has an invalid mirror setting"
+                    .to_owned(),
+            );
+        }
+    }
     let output = execute_ok(
         git_in(root, &["remote", "get-url", "--push", "--all", "--", name]),
         Collect::default(),
