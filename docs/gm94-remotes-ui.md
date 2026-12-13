@@ -78,7 +78,8 @@ document handler, focus back to the opener, `role="alert"` errors, busy state sh
   itself. **Dismiss** closes the result.
 - After every fetch, success, failure or cancel, the remotes, branches (upstream, ahead/behind, gone) and the
   repository summary (history refs) are read again; the commit draft, amend, history filter, open diff and focus are
-  kept (`showSummary(.., false)`; skipped while another action runs, which reads it again itself).
+  kept (`showSummary(.., false)`). A fetch that ends while staging, a commit or a branch action runs leaves that
+  action its status line and focus, and its refresh waits until that action ends (GM-95 review fix).
 
 ## Kotlin differences
 
@@ -114,4 +115,4 @@ Result in `docs/gm94/e2e-result.txt`. Screenshots (dark and light presets throug
 - The sidebar list is not refreshed on window focus (as the branches); every dialog reads its own snapshot.
 - Progress is per remote; Git's transfer counters are not parsed.
 - A failed fetch-all entry offers a per-remote retry only when several remotes were fetched.
-- The full Story E2E, Git 2.39 and clone-message masking are GM-95.
+- The full Story E2E, Git 2.39 and clone-message masking are GM-95 (`docs/gm95-remotes-fetch-validation.md`).

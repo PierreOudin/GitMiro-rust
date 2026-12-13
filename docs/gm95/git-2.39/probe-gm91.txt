@@ -1,0 +1,166 @@
+git: git version 2.39.5
+== 1. fetch.prune=true in repo config: plain fetch prunes; --no-prune overrides
+refs/remotes/origin/HEAD refs/remotes/origin/feat refs/remotes/origin/main
+after --no-prune: refs/remotes/origin/gone2
+remote.origin.prune + --no-prune keeps: refs/remotes/origin/gone2
+remote.origin.prune alone (empty = pruned): []
+== 2. fetch leaves index, worktree, HEAD, local branches unchanged (also --prune, --atomic)
+full snapshot changed (remote refs expected): no
+heads/tags, index, status unchanged by a second fetch --prune: yes
+== 3. --porcelain output (Git >= 2.41; informational, not relied on)
+error: unknown option `porcelain'
+usage: git fetch [<options>] [<repository> [<refspec>...]]
+   or: git fetch [<options>] <group>
+   or: git fetch --multiple [<options>] [(<repository> | <group>)...]
+   or: git fetch --all [<options>]
+
+    -v, --verbose         be more verbose
+    -q, --quiet           be more quiet
+    --all                 fetch from all remotes
+    --set-upstream        set upstream for git pull/fetch
+    -a, --append          append to .git/FETCH_HEAD instead of overwriting
+    --atomic              use atomic transaction to update references
+    --upload-pack <path>  path to upload pack on remote end
+    -f, --force           force overwrite of local reference
+    -m, --multiple        fetch from multiple remotes
+    -t, --tags            fetch all tags and associated objects
+    -n                    do not fetch all tags (--no-tags)
+    -j, --jobs <n>        number of submodules fetched in parallel
+    --prefetch            modify the refspec to place all refs within refs/prefetch/
+    -p, --prune           prune remote-tracking branches no longer on remote
+    -P, --prune-tags      prune local tags no longer on remote and clobber changed tags
+    --recurse-submodules[=<on-demand>]
+                          control recursive fetching of submodules
+    --dry-run             dry run
+    --write-fetch-head    write fetched references to the FETCH_HEAD file
+    -k, --keep            keep downloaded pack
+    -u, --update-head-ok  allow updating of HEAD ref
+    --progress            force progress reporting
+    --depth <depth>       deepen history of shallow clone
+    --shallow-since <time>
+                          deepen history of shallow repository based on time
+    --shallow-exclude <revision>
+                          deepen history of shallow clone, excluding rev
+    --deepen <n>          deepen history of shallow clone
+    --unshallow           convert to a complete repository
+    --refetch             re-fetch without negotiating common commits
+    --update-shallow      accept refs that update .git/shallow
+    --refmap <refmap>     specify fetch refmap
+    -o, --server-option <server-specific>
+                          option to transmit
+    -4, --ipv4            use IPv4 addresses only
+    -6, --ipv6            use IPv6 addresses only
+    --negotiation-tip <revision>
+                          report that we have only objects reachable from this object
+    --negotiate-only      do not fetch a packfile; instead, print ancestors of negotiation tips
+    --filter <args>       object filtering
+    --auto-maintenance    run 'maintenance --auto' after fetching
+    --auto-gc             run 'maintenance --auto' after fetching
+    --show-forced-updates
+                          check for forced-updates on all updated branches
+    --write-commit-graph  write the commit-graph after fetching
+    --stdin               accept refspecs from stdin
+
+exit 129
+== 4. configured refspec into the checked-out branch: refused by Git
+fatal: refusing to fetch into branch 'refs/heads/main' checked out at '/tmp/p91/w/work'
+exit 128
+== 5. GIT_ALLOW_PROTOCOL blocks ext:: and git:// on fetch
+fatal: transport 'ext' not allowed
+ls: cannot access '/tmp/gm91-ext-ran': No such file or directory
+fatal: transport 'git' not allowed
+fatal: transport 'ext' not allowed
+ls: cannot access '/tmp/gm91-insteadof-ran': No such file or directory
+get-url (effective): ext::sh -c touch% /tmp/gm91-insteadof-ran #x
+== 6. credentials in URL: git remote -v / get-url print them raw; fetch errors
+tok	https://user:s3cr3t@127.0.0.1:9/x.git (fetch)
+fatal: unable to access 'https://127.0.0.1:9/x.git/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server
+fatal: URL 'https://user:<redacted>@127.0.0.1:9/x.git' uses plaintext credentials
+== 7. remote name validation (git remote add)
+accepted: [ok/name]
+refused: [with space]
+refused: [a..b]
+accepted: [-x]
+refused: [x.lock]
+accepted: [été]
+error: remote origin already exists.
+== 8. git remote remove: tracking refs and branch.<x>.remote/merge
+refs left: [] branch.t2: []
+== 9. git remote rename: refs, branch config, default refspec; custom refspec
+refs: 3 branch.feat.remote=up fetch=+refs/heads/*:refs/remotes/up/*
+== 10. set-url / pushurl / multiple urls
+/tmp/p91/w/up1.git
+../up2.git
+../up2.git
+/tmp/p91/w/up1.git
+../up2.git
+../up2.git
+== 11. unreachable remote, missing repo, partial failure across remotes
+fatal: '../nope.git' does not appear to be a git repository
+exit 128
+fatal: '../nope.git' does not appear to be a git repository
+fatal: Could not read from remote repository.
+
+fetch --all exit 141
+== 12. no-op fetch flags exist
+error: unknown option `porcelain'
+usage: git fetch [<options>] [<repository> [<refspec>...]]
+   or: git fetch [<options>] <group>
+   or: git fetch --multiple [<options>] [(<repository> | <group>)...]
+   or: git fetch --all [<options>]
+
+    -v, --verbose         be more verbose
+    -q, --quiet           be more quiet
+    --all                 fetch from all remotes
+    --set-upstream        set upstream for git pull/fetch
+    -a, --append          append to .git/FETCH_HEAD instead of overwriting
+    --atomic              use atomic transaction to update references
+    --upload-pack <path>  path to upload pack on remote end
+    -f, --force           force overwrite of local reference
+    -m, --multiple        fetch from multiple remotes
+    -t, --tags            fetch all tags and associated objects
+    -n                    do not fetch all tags (--no-tags)
+    -j, --jobs <n>        number of submodules fetched in parallel
+    --prefetch            modify the refspec to place all refs within refs/prefetch/
+    -p, --prune           prune remote-tracking branches no longer on remote
+    -P, --prune-tags      prune local tags no longer on remote and clobber changed tags
+    --recurse-submodules[=<on-demand>]
+                          control recursive fetching of submodules
+    --dry-run             dry run
+    --write-fetch-head    write fetched references to the FETCH_HEAD file
+    -k, --keep            keep downloaded pack
+    -u, --update-head-ok  allow updating of HEAD ref
+    --progress            force progress reporting
+    --depth <depth>       deepen history of shallow clone
+    --shallow-since <time>
+                          deepen history of shallow repository based on time
+    --shallow-exclude <revision>
+                          deepen history of shallow clone, excluding rev
+    --deepen <n>          deepen history of shallow clone
+    --unshallow           convert to a complete repository
+    --refetch             re-fetch without negotiating common commits
+    --update-shallow      accept refs that update .git/shallow
+    --refmap <refmap>     specify fetch refmap
+    -o, --server-option <server-specific>
+                          option to transmit
+    -4, --ipv4            use IPv4 addresses only
+    -6, --ipv6            use IPv6 addresses only
+    --negotiation-tip <revision>
+                          report that we have only objects reachable from this object
+    --negotiate-only      do not fetch a packfile; instead, print ancestors of negotiation tips
+    --filter <args>       object filtering
+    --auto-maintenance    run 'maintenance --auto' after fetching
+    --auto-gc             run 'maintenance --auto' after fetching
+    --show-forced-updates
+                          check for forced-updates on all updated branches
+    --write-commit-graph  write the commit-graph after fetching
+    --stdin               accept refspecs from stdin
+
+flags ok: exit 129
+== 13. config scope of remote settings
+local file:.git/config remote.up.url
+/tmp/p91/w/up1.git local file:.git/config remote.up.fetch
++refs/heads/*:refs/remotes/up/* local file:.git/config remote.up.pushurl
+../up2.git local file:.git/config remote.up.url
+../up2.git
+== done

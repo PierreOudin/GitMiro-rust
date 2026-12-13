@@ -1,6 +1,6 @@
 git: git version 2.43.0
 == 1. fetch.prune=true in repo config: plain fetch prunes; --no-prune overrides
-refs/remotes/origin/HEAD refs/remotes/origin/feat refs/remotes/origin/main 
+refs/remotes/origin/HEAD refs/remotes/origin/feat refs/remotes/origin/main
 after --no-prune: refs/remotes/origin/gone2
 remote.origin.prune + --no-prune keeps: refs/remotes/origin/gone2
 remote.origin.prune alone (empty = pruned): []
@@ -36,7 +36,7 @@ error: remote origin already exists.
 == 8. git remote remove: tracking refs and branch.<x>.remote/merge
 refs left: [] branch.t2: []
 == 9. git remote rename: refs, branch config, default refspec; custom refspec
-refs: 4 branch.feat.remote=up fetch=+refs/heads/*:refs/remotes/up/* 
+refs: 4 branch.feat.remote=up fetch=+refs/heads/*:refs/remotes/up/*
 == 10. set-url / pushurl / multiple urls
 <work>/up1.git
 ../up2.git
@@ -58,7 +58,7 @@ local file:.git/config remote.up.url
 <work>/up1.git local file:.git/config remote.up.fetch
 +refs/heads/*:refs/remotes/up/* local file:.git/config remote.up.pushurl
 ../up2.git local file:.git/config remote.up.url
-../up2.git 
+../up2.git
 == done
 == 4b. configured refspec with a refs/heads destination moves a non-checked-out local branch
 victim=f84d2a90e82fd84c6b87aeb5a16920885a21e706 up/main=56de63e19dfa5ba3a8e19948ba01bcb283e52d06 (must differ)

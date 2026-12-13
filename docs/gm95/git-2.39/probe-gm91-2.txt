@@ -1,0 +1,25 @@
+== 4b. configured refspec with a refs/heads destination moves a non-checked-out local branch
+victim=decc33d85aca730355d84698b31c5f7df2dd8315 up/main=fc89ecf65c0918b394312b29bf71d228c23cf676 (must differ)
+exit 0 victim now=fc89ecf65c0918b394312b29bf71d228c23cf676 moved: yes
+reflog keeps the old id: 1
+== 4c. a command-line refspec does NOT stop the configured refspecs (opportunistic update)
+exit 0 victim2 created: yes
+== 4d. --refmap= (empty) + explicit refspecs ignores the configured ones
+exit 0 victim2 created: no
+== 15. config-driven commands: remote.<name>.uploadpack, remote.<name>.vcs
+configured uploadpack ran: yes
+exit 0 with --upload-pack=git-upload-pack, ran: no
+fatal: transport 'foo' not allowed
+GIT_ALLOW_PROTOCOL wins over protocol.file.allow=never: exit 0
+== 7b. option-like remote name and URL
+error: unknown switch `x'
+fetch -x exit 129
+fetch -- -x exit 0
+remote add with -url exit 0: url=[-oProxyCommand=true]
+fatal: strange pathname '-oProxyCommand=true' blocked
+fatal: strange hostname '-oProxyCommand=true' blocked
+== 14. remote rename onto an existing name / remove a missing remote
+error: remote up already exists.
+error: No such remote: 'nosuch'
+exit 2
+== done

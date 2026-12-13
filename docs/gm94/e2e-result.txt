@@ -1,12 +1,12 @@
-work directory: %TEMP%\gitmiro-gm89-sCLJvR
-DevTools port: 59341
+work directory: %TEMP%\gitmiro-gm89-9Ot4y0
+DevTools port: 58101
 PASS  repository opens with its remotes
 PASS  remotes listed in config order  -> origin,backup,multi,secret
 PASS  remote-tracking branches nested under their remote  -> origin/HEAD,origin/feature,origin/gone-later,origin/main
 PASS  no secret anywhere in the page
 PASS  main before fetch: up to date (no mark)
 PASS  secret details open
-PASS  secret URL masked: user-info and query  -> URL https://***@127.0.0.1:59340/x.git?***Refspecs +refs/heads/*:refs/remotes/secret/* Defined in this repository's config. 0 remote-tracking refs.Fetch…Edit…Remove…
+PASS  secret URL masked: user-info and query  -> URL https://***@127.0.0.1:58098/x.git?***Refspecs +refs/heads/*:refs/remotes/secret/* Defined in this repository's config. 0 remote-tracking refs.Fetch…Edit…Remove…
 PASS  multi details: two URLs, edit refused with the reason
 PASS  multi badge says 2 URLs
 PASS  Add opens on Cancel
@@ -18,7 +18,7 @@ PASS  extra added
 PASS  add wrote no push URL and fetched nothing
 PASS  new remote listed and selected
 PASS  edit secret opens
-PASS  edit shows the masked URL, never the secret  -> https://***@127.0.0.1:59340/x.git?***
+PASS  edit shows the masked URL, never the secret  -> https://***@127.0.0.1:58098/x.git?***
 PASS  edit saved: URL kept byte for byte, push URL set
 PASS  still no secret in the page
 PASS  a masked value typed as a URL is refused  -> This is the masked URL GitMiro shows, not a real one: type the full URL. Nothing was changed
@@ -27,25 +27,25 @@ PASS  stale edit refused  -> The remotes changed since they were shown. Nothing 
 PASS  stale refusal changed nothing
 PASS  Reload reads again: the field shows the new URL
 PASS  remove backup opens
-PASS  remove lists the ref with its id, the settings, and keeps local branches  -> Git removes the remote backup and its settings. No local branch is deleted; commits only these refs held stay in the object store until Git's garbage collection.Remote-tracking refs deleted:refs/remotes/backup/HEAD (a3699e9)refs/remotes/backup/feature (a3699e9)refs/remotes/backup/gone-later (a3699e9)refs/remotes/backup/main (a3699e9)Settings removed (branches that tracked it lose their upstream; push settings naming it go):branch.bk.remote = backupbranch.bk.merge = refs/heads/mainRefused, with nothing changed, if the remotes change before you confirm.
+PASS  remove lists the ref with its id, the settings, and keeps local branches  -> Git removes the remote backup and its settings. No local branch is deleted; commits only these refs held stay in the object store until Git's garbage collection.Remote-tracking refs deleted:refs/remotes/backup/HEAD (5dbc2d2)refs/remotes/backup/feature (5dbc2d2)refs/remotes/backup/gone-later (5dbc2d2)refs/remotes/backup/main (5dbc2d2)Settings removed (branches that tracked it lose their upstream; push settings naming it go):branch.bk.remote = backupbranch.bk.merge = refs/heads/mainRefused, with nothing changed, if the remotes change before you confirm.
 PASS  remove dialog: Cancel focused
 PASS  backup removed
 PASS  bk kept, its upstream settings gone
-PASS  remove summary announced with the deleted ref  -> Removed the remote 'backup'. Deleted remote-tracking refs: refs/remotes/backup/HEAD (was a3699e9991655b79b80cdb8de1b79450b7f27ebf), refs/remotes/backup/feature (was a3699e9991655b79b80cdb8de1b79450b7f27ebf), refs/remotes/backup/gone-later (was a3699e9991655b79b80cdb8de1b79450b7f27ebf), refs/remotes/backup/main (was a3699e9991655b79b80cdb8de1b79450b7f27ebf). Removed settings: branch.bk.remote = backup, branch.bk.merge = refs/heads/main. Commits only those refs held stay in the object store until Git's garbage collection expires them
+PASS  remove summary announced with the deleted ref  -> Removed the remote 'backup'. Deleted remote-tracking refs: refs/remotes/backup/HEAD (was 5dbc2d21d25c8555587c9df3f19d9af7c02cea71), refs/remotes/backup/feature (was 5dbc2d21d25c8555587c9df3f19d9af7c02cea71), refs/remotes/backup/gone-later (was 5dbc2d21d25c8555587c9df3f19d9af7c02cea71), refs/remotes/backup/main (was 5dbc2d21d25c8555587c9df3f19d9af7c02cea71). Removed settings: branch.bk.remote = backup, branch.bk.merge = refs/heads/main. Commits only those refs held stay in the object store until Git's garbage collection expires them
 PASS  remove left HEAD, branches, tags, index and files alone
 PASS  backup branches gone from the sidebar
 PASS  fetch origin opens with Prune unticked
 PASS  fetch dialog: Cancel focused
-PASS  fetch origin done  -> Fetched origin.origin fetchedorigin/HEAD: a3699e9 → 3b8ff06origin/main: a3699e9 → 3b8ff06Dismiss
-PASS  fetch result: origin/main moved, nothing pruned  -> Fetched origin.origin fetchedorigin/HEAD: a3699e9 → 3b8ff06origin/main: a3699e9 → 3b8ff06Dismiss
+PASS  fetch origin done  -> Fetched origin.origin fetchedorigin/HEAD: 5dbc2d2 → 7a6d6bforigin/main: 5dbc2d2 → 7a6d6bfDismiss
+PASS  fetch result: origin/main moved, nothing pruned  -> Fetched origin.origin fetchedorigin/HEAD: 5dbc2d2 → 7a6d6bforigin/main: 5dbc2d2 → 7a6d6bfDismiss
 PASS  summary announced  -> Fetched origin.
 PASS  fetch changed no local branch, tag, index or file
 PASS  main now shows 1 behind after the refresh
 PASS  fetch all opens with Prune unticked again (never remembered)
 PASS  fetch all lists every remote  -> Git downloads the new commits and updates the remote-tracking branches only. Local branches, tags, the index and your files are not changed. Remotes are fetched one after the other.originmultisecretextra
 PASS  Prune ticked: its effect is explained, the button says so
-PASS  fetch all done  -> Fetched 3 of 4 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was a3699e9)multi fetchedmulti/feature: created at a3699e9multi/gone-later: created at a3699e9multi/main: created at a3699e9secret failedfatal: unable to access 'https://127.0.0.1:59340/x.git?***': Failed to connect to 127.0.0.1 port 59340 after 2092 ms: Could not connect to serverNo remote-tracking branch changed.Fetch secret again…extra fetchedextra/feature: created at a3699e9extra/main: created at 3b8ff06Fetch all again…Dismiss
-PASS  partial success summary  -> Fetched 3 of 4 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was a3699e9)multi fetchedmulti/feature: created at a3699e9multi/gone-later: created at a3699e9multi/main: created at a3699e9secret failedfatal: unable to access 'https://127.0.0.1:59340/x.git?***': Failed to connect to 127.0.0.1 port 59340 after 2092 ms: Could not connect to serverNo remote-tracking branch changed.Fetch secret again…extra fetchedextra/feature: created at a3699e9extra/main: created at 3b8ff06Fetch all again…Dismiss
+PASS  fetch all done  -> Fetched 3 of 4 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was 5dbc2d2)multi fetchedmulti/feature: created at 5dbc2d2multi/gone-later: created at 5dbc2d2multi/main: created at 5dbc2d2secret failedfatal: unable to access 'https://127.0.0.1:58098/x.git?***': Failed to connect to 127.0.0.1 port 58098 after 2086 ms: Could not connect to serverNo remote-tracking branch changed.Fetch secret again…extra fetchedextra/feature: created at 5dbc2d2extra/main: created at 7a6d6bfFetch all again…Dismiss
+PASS  partial success summary  -> Fetched 3 of 4 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was 5dbc2d2)multi fetchedmulti/feature: created at 5dbc2d2multi/gone-later: created at 5dbc2d2multi/main: created at 5dbc2d2secret failedfatal: unable to access 'https://127.0.0.1:58098/x.git?***': Failed to connect to 127.0.0.1 port 58098 after 2086 ms: Could not connect to serverNo remote-tracking branch changed.Fetch secret again…extra fetchedextra/feature: created at 5dbc2d2extra/main: created at 7a6d6bfFetch all again…Dismiss
 PASS  origin pruned gone-later, reported with its old id
 PASS  secret failed without showing its secret
 PASS  multi (two URLs) fetched from its first URL
@@ -61,8 +61,9 @@ PASS  staging and the commit box stay available
 PASS  cancel requested: shown until Rust confirms
 PASS  cancelled  -> Fetch cancelled: 0 of 1 fetched, 1 stopped or not started.slow cancelled while runningFetch cancelledNo remote-tracking branch changed.Fetch slow again…Dismiss
 PASS  cancel changed no local state
+PASS  focus moves to the result after a keyboard cancel  -> fetch-summary
 PASS  Open another available again
 PASS  long URLs wrap inside the sidebar
 PASS  Dismiss closes the result, focus on Add remote
 
-64/64 passed
+65/65 passed

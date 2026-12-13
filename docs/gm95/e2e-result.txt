@@ -1,0 +1,69 @@
+work directory: %TEMP%\gitmiro-gm89-EYC9E1
+DevTools port: 61749
+PASS  repository without remote opens
+PASS  no remote: says so, Fetch all disabled
+PASS  add refused: remote helper  -> Enter an HTTPS or SSH repository URL, or the absolute path of a local repository. Nothing was changed
+PASS  add refused: option name  -> '-x' is not a valid remote name. Nothing was changed
+PASS  add refused: name with /  -> 'a/b' is not a valid remote name. Nothing was changed
+PASS  add refused: password in URL  -> Remove the password or token from the URL: Git asks your credential manager for it. Nothing was changed
+PASS  add refused: relative path  -> Enter an HTTPS or SSH repository URL, or the absolute path of a local repository. Nothing was changed
+PASS  no marker file from ext::
+PASS  story repository opens
+PASS  remotes in config order (the included file where include.path is)  -> origin,rewritten,hostile,neg,inc,a,a/b,auth
+PASS  rewritten marked, effective URL shown  -> URL gm95:origin.gitGit contacts %TEMP%/gitmiro-gm89-EYC9E1/origin.git (rewritten by insteadOf)Refspecs +refs/heads/*:refs/remotes/rewritten/* Defined in this repository's config. 0 remote-tracking refs.Its Git config asks to prune on every fetch; GitMiro prunes only when you tick Prune.Fetch…Edit…Remove…
+PASS  hostile: no fetch, reason names the refspec  -> URL %TEMP%\gitmiro-gm89-EYC9E1\origin.gitRefspecs +refs/heads/main:refs/heads/victim Defined in this repository's config. 0 remote-tracking refs.Its Git config asks to prune on every fetch; GitMiro prunes only when you tick Prune.Fetch refused: its refspec '+refs/heads/main:refs/heads/victim' may write outside refs/remotes/hostile/; change it with Git.Remove refused: its refspec '+refs/heads/main:refs/heads/victim' may write outside refs/remotes/hostile/; change it with Git.Fetch…Edit…Remove…
+PASS  a and a/b overlap, fetch refused
+PASS  inc: defined in an included file, edit and remove refused  -> URL %TEMP%/gitmiro-gm89-EYC9E1/origin.gitRefspecs +refs/heads/*:refs/remotes/inc/* Defined in a file the repository's config includes. 0 remote-tracking refs.Its Git config asks to prune on every fetch; GitMiro prunes only when you tick Prune.Edit refused: it is set outside this repository's own config (included); change it with Git where it is set.Fetch…Edit…Remove…
+PASS  neg: negative refspec shown
+PASS  origin: configured prune shown, not applied
+PASS  no secret anywhere in the page
+PASS  draft, amend, filter and diff set
+PASS  fetch origin (prune unticked) done  -> Fetched origin.origin fetchedorigin/HEAD: 888e7d2 → 8cdbcc4origin/main: 888e7d2 → 8cdbcc4Dismiss
+PASS  prune not applied despite fetch.prune and remote.origin.prune
+PASS  tags untouched despite tagOpt=--tags: t1 not moved, t2 not created
+PASS  fetch changed no local branch, tag, index or file
+PASS  draft, amend, filter and diff kept after the refresh
+PASS  Fetch all by keyboard opens on Cancel
+PASS  Tab reaches the confirm button
+PASS  Shift+Tab reaches Prune
+PASS  cancel before launch: closed, focus back, nothing fetched
+PASS  confirmation names the remotes Rust will refuse  -> Git downloads the new commits and updates the remote-tracking branches only. Local branches, tags, the index and your files are not changed. Remotes are fetched one after the other.originrewrittenhostile will be refused: its refspec '+refs/heads/main:refs/heads/victim' may write outside refs/remotes/hostile/; change it with Gitneginca will be refused: its remote-tracking refs (refs/remotes/a/) overlap those of 'a/b', so its refs cannot be told apart; rename or remove one of them with Gita/b will be refused: its remote-tracking refs (refs/remotes/a/b/) overlap those of 'a', so its refs cannot be told apart; rename or remove one of them with Gitauth
+PASS  fetch all done  -> Fetched 4 of 8 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was 888e7d2)rewritten fetchedrewritten/feature: created at 888e7d2rewritten/main: created at 8cdbcc4hostile refusedGitMiro does not fetch 'hostile': its refspec '+refs/heads/main:refs/heads/victim' may write outside refs/remotes/hostile/; change it with GitGit did not run for it: nothing was written.Fetch hostile again…neg fetchedneg/main: created at 8cdbcc4inc fetchedinc/feature: created at 888e7d2inc/main: created at 8cdbcc4a refusedGitMiro does not fetch 'a': its remote-tracking refs (refs/remotes/a/) overlap those of 'a/b', so its refs cannot be told apart; rename or remove one of them with GitGit did not run for it: nothing was written.Fetch a again…a/b refusedGitMiro does not fetch 'a/b': its remote-tracking refs (refs/remotes/a/b/) overlap those of 'a', so its refs cannot be told apart; rename or remove one of them with GitGit did not run for it: nothing was written.Fetch a/b again…auth failedAuthentication failed: set up access with your Git credential manager or SSH key, then try again
+fatal: could not read Username for 'http://127.0.0.1:61748': terminal prompts disabledNo remote-tracking branch changed.Fetch auth again…Fetch all again…Dismiss
+PASS  partial summary: 4 of 8 with prune  -> Fetched 4 of 8 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was 888e7d2)rewritten fetchedrewritten/feature: created at 888e7d2rewritten/main: created at 8cdbcc4hostile refusedGitMiro does not fetch 'hostile': its refspec '+refs/heads/main:refs/heads/victim' may write outside refs/remotes/hostile/; change it with GitGit did not run for it: nothing was written.Fetch hostile again…neg fetchedneg/main: created at 8cdbcc4inc fetchedinc/feature: created at 888e7d2inc/main: created at 8cdbcc4a refusedGitMiro does not fetch 'a': its remote-tracking refs (refs/remotes/a/) overlap those of 'a/b', so its refs cannot be told apart; rename or remove one of them with GitGit did not run for it: nothing was written.Fetch a again…a/b refusedGitMiro does not fetch 'a/b': its remote-tracking refs (refs/remotes/a/b/) overlap those of 'a', so its refs cannot be told apart; rename or remove one of them with GitGit did not run for it: nothing was written.Fetch a/b again…auth failedAuthentication failed: set up access with your Git credential manager or SSH key, then try again
+fatal: could not read Username for 'http://127.0.0.1:61748': terminal prompts disabledNo remote-tracking branch changed.Fetch auth again…Fetch all again…Dismiss
+PASS  origin pruned gone-later
+PASS  rewritten fetched through insteadOf
+PASS  neg: negative refspec excluded feature
+PASS  inc (included file) fetched
+PASS  hostile refused, victim untouched
+PASS  a and a/b refused, nothing written
+PASS  refused remotes: Git did not run
+PASS  auth failed with an actionable message, no secret  -> Fetched 4 of 8 remotes with prune; the others failed or were refused.origin fetchedorigin/gone-later: deleted (was 888e7d2)rewritten fetchedrewritten/feature: created at 888e7d2rewritten/main: created at 8cdbcc4hostile refusedGitMiro does not fetch 'hostile': its refspec '+refs/heads/main:refs/heads/victim' may write outside refs/remotes/hostile/; change it with GitGit did not run for it: nothing was written.Fetch hostile again…neg fetchedneg/main: created at 8cdbcc4inc fetchedinc/feature: created at 888e7d2inc/main: created at 8cdbcc4a refusedGitMiro does not fetch 'a': its remote-tracking refs (refs/remotes/a/) overlap those of 'a/b', so its refs cannot be told apart; rename or remove one of them with GitGit did not run for it: nothing was written.Fetch a again…a/b refusedGitMiro does not fetch 'a/b': its remote-tracking refs (refs/remotes/a/b/) overlap those of 'a', so its refs cannot be told apart; rename or remove one of them with GitGit did not run for it: nothing was written.Fetch a/b again…auth failedAuthentication failed: set up access with your Git credential manager or SSH key, then try again
+fatal: could not read Username for 'http://127.0.0.1:61748': terminal prompts disabledNo remote-tracking branch changed.Fetch auth again…Fetch all again…Dismiss
+PASS  tags still untouched, local state unchanged
+PASS  remove neg opens
+PASS  stale remove refused, nothing removed  -> The remotes changed since they were shown. Nothing was changed; reload the remotes and try again
+PASS  neg removed after Reload, local state unchanged
+PASS  bundleURI: fetch refused with the setting named  -> URL %TEMP%\gitmiro-gm89-EYC9E1\origin.gitRefspecs +refs/heads/*:refs/remotes/origin/* Defined in this repository's config. 3 remote-tracking refs.Its Git config asks to prune on every fetch; GitMiro prunes only when you tick Prune.Fetch refused: fetch.bundleURI is set (repository config), so Git would also download bundles from another address and write refs/bundles/ and fetch.bundleCreationToken, which GitMiro does not support; remove the setting with Git to fetch here.Fetch…Edit…Remove…
+PASS  bundleURI unset: fetch allowed again
+PASS  slow fetch running
+PASS  staged during the fetch
+PASS  committed during the fetch
+PASS  fetch still running after the commit
+PASS  cancelled; the commit listed as another ref changed while Git ran  -> Fetch cancelled: 0 of 1 fetched, 1 stopped or not started.slow cancelled while runningFetch cancelledNo remote-tracking branch changed.Other refs changed while Git ran (another program or action, not necessarily this fetch):main: 888e7d2 → a403306Fetch slow again…Dismiss
+PASS  history and branches read again: new commit shown, main ahead 1 behind 1
+PASS  draft cleared by the commit only
+PASS  focus on the result after a mouse cancel  -> fetch-summary
+PASS  commit running (hook)
+PASS  fetch ended during the commit
+PASS  commit status line not replaced by the fetch summary  -> Cancelling the fetch…
+PASS  commit done, its status and focus kept  -> Committed ad3a715 on main / commit-message
+PASS  deferred refresh: history and branches read again
+PASS  Dismiss by mouse: focus on Add remote
+PASS  light theme preview
+PASS  dark theme preview
+PASS  custom theme preview
+PASS  sidebar does not overflow
+
+62/62 passed

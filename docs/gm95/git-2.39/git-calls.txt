@@ -1,0 +1,3 @@
+git calls during cargo test: 11933
+distinct versions:
+  11933 git version 2.39.5

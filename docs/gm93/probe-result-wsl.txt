@@ -12,18 +12,18 @@ exit 0
 victim unchanged
 == 5 negative refspec and --prune: is an excluded stale ref pruned?
 exit 0
-refs/remotes/origin/tmp/x 9448499 
+refs/remotes/origin/tmp/x 9448499
 == 6 refs/remotes/origin/HEAD created by fetch with explicit refspecs?
 exit 0
 no HEAD
 == 7 non-fast-forward with and without + under --atomic
  ! [rejected]        keep       -> origin/keep  (non-fast-forward)
-error: 
+error:
 exit 1
 extra not written (atomic)
 forced exit 0
-refs/remotes/origin/extra 9448499 
-refs/remotes/origin/keep 605e423 
+refs/remotes/origin/extra 9448499
+refs/remotes/origin/keep 605e423
 == 8 remote with a refspec but no URL: what does git fetch -- name contact?
 exit 0
 nourl

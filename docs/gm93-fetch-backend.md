@@ -99,13 +99,12 @@ not serialized (see Limits).
   `--refmap=` and the checked refspecs still bound the refs Git writes, and the result is read from the refs.
 - `other_changes` lists any ref that changed while Git ran (a commit made meanwhile in GitMiro is allowed); it does not
   say who changed it.
-- No real SSH server tested, no macOS run, Git 2.39 not executed (no isolated 2.39 environment on the machine;
-  required check of GM-95). In Git 2.39's `fetch-options.txt` every option used
-  is documented except the negated forms `--no-prune` and `--no-prune-tags` (`--prune` and `--prune-tags` are), which
-  Git 2.43 and 2.51 accept (probes); `--porcelain` (2.41) is not used.
+- No real SSH server tested, no macOS run. Git 2.39 was run in GM-95 (Debian 12's 2.39.5 in a container: whole
+  test suite and these probes, same results, `--no-prune` and `--no-prune-tags` accepted; only the unused
+  `--porcelain` is unknown there): `docs/gm95-remotes-fetch-validation.md`.
 - An invalid refspec in another remote makes every fetch fail (probe 10): reported as Git's error.
 - Remotes from `.git/remotes/` and `.git/branches/` files are not listed, so not fetched (GM-92 limit).
 - `fetch.bundleURI`: refused, not supported (no bundle download, no `refs/bundles/`). Remove the setting with Git to
   fetch from GitMiro.
-- Clone messages (`run_clone`) still only hide user-info: masking their query strings and fragments with
-  `remotes::redact_text` is a required check of GM-95.
+- Clone messages (`run_clone`) mask user-info, query strings and fragments with `remotes::redact_text` since GM-95
+  (`cd0008c0`).

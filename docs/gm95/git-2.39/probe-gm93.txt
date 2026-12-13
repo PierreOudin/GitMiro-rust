@@ -1,0 +1,40 @@
+git version 2.39.5
+== 1 options accepted together
+exit 0
+== 2 fetch.prune=true, remote.origin.prune=true, --no-prune: gone kept?
+gone kept
+== 3 --prune with pruneTags=true (remote and fetch), tagOpt=--tags: tags kept and t1 not moved?
+exit 0
+tags unchanged
+gone pruned
+== 4 config refspec into refs/heads ignored with --refmap= and explicit refspecs
+exit 0
+victim unchanged
+== 5 negative refspec and --prune: is an excluded stale ref pruned?
+exit 0
+refs/remotes/origin/tmp/x 60b93d7
+== 6 refs/remotes/origin/HEAD created by fetch with explicit refspecs?
+exit 0
+no HEAD
+== 7 non-fast-forward with and without + under --atomic
+ ! [rejected]        keep       -> origin/keep  (non-fast-forward)
+error:
+exit 1
+extra not written (atomic)
+forced exit 0
+refs/remotes/origin/extra 60b93d7
+refs/remotes/origin/keep 00f2bdf
+== 8 remote with a refspec but no URL: what does git fetch -- name contact?
+exit 0
+nourl
+== 9 secrets in errors: insteadOf rewrite to a URL with user-info, query and fragment
+fatal: unable to access 'http://127.0.0.1:9/r.git?k=s3cr3t#s3cr3t/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server
+exit 128
+== 10 an invalid refspec in another remote
+fatal: invalid refspec '+refs/heads/*:refs/remotes/b d/*'
+exit 128
+== 11 uploadpack and vcs
+exit 0
+no marker
+fatal: transport 'foo' not allowed
+exit 128
