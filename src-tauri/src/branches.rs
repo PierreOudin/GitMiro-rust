@@ -926,7 +926,7 @@ fn local_branch<'a>(
 
 /// Runs Git and returns its error, also when it could not start or its outcome was lost (`point`: a fault injected
 /// after Git ran). The caller reads the repository again either way.
-fn run(root: &Path, args: &[&str], point: &'static str) -> Option<String> {
+pub(crate) fn run(root: &Path, args: &[&str], point: &'static str) -> Option<String> {
     let ran = execute(git_in(root, args), Collect::default()).and_then(|(output, _)| {
         fault(point)
             .map(|()| output)
@@ -1300,4 +1300,4 @@ fn upstream_changed(
 
 #[cfg(test)]
 #[path = "branches_tests.rs"]
-mod tests;
+pub(crate) mod tests;

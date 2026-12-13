@@ -11,14 +11,14 @@ use crate::regression_tests::TempRepo;
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Debug, PartialEq)]
-struct Everything {
+pub(crate) struct Everything {
     head: String,
     refs: String,
     config: Vec<u8>,
     state: State,
 }
 
-fn everything(repo: &TempRepo) -> Everything {
+pub(crate) fn everything(repo: &TempRepo) -> Everything {
     Everything {
         head: fs::read_to_string(repo.path.join(".git/HEAD")).unwrap(),
         refs: repo.text(&[
@@ -31,7 +31,7 @@ fn everything(repo: &TempRepo) -> Everything {
 }
 
 /// Runs `action`, requires it to be refused and to change nothing; returns the error.
-fn refused(repo: &TempRepo, action: impl FnOnce() -> Result<(), String>) -> String {
+pub(crate) fn refused(repo: &TempRepo, action: impl FnOnce() -> Result<(), String>) -> String {
     let before = everything(repo);
     let error = action().expect_err("the action must be refused");
     assert_eq!(

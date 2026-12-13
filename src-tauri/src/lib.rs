@@ -19,6 +19,7 @@ use tauri::Manager;
 mod branches;
 mod conflict_blocks;
 mod conflict_side;
+mod remotes;
 mod reveal;
 mod settings;
 
@@ -2529,6 +2530,73 @@ async fn set_branch_upstream(
     .await
 }
 
+/// The remotes with their redacted URLs, refspecs, remote-tracking refs, what removing each would change, and the
+/// snapshot token the remote actions require (GM-92). Writes nothing.
+#[tauri::command]
+async fn list_remotes(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<remotes::Remotes, String> {
+    in_open_repository(state, path, false, "Could not read the remotes", |root| {
+        remotes::list(root)
+    })
+    .await
+}
+
+/// Adds the remote `name` (no fetch) with `url`, and `push_url` when it differs (GM-92).
+#[tauri::command]
+async fn add_remote(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    token: String,
+    name: String,
+    url: String,
+    push_url: Option<String>,
+) -> Result<remotes::Remotes, String> {
+    in_open_repository(state, path, true, "Could not add the remote", move |root| {
+        remotes::add(root, &token, &name, &url, push_url.as_deref())
+    })
+    .await
+}
+
+/// Sets the URL and push URL of the remote `name`; a redacted value sent back keeps the stored one (GM-92).
+#[tauri::command]
+async fn update_remote(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    token: String,
+    name: String,
+    url: String,
+    push_url: Option<String>,
+) -> Result<remotes::Remotes, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not change the remote",
+        move |root| remotes::update(root, &token, &name, &url, push_url.as_deref()),
+    )
+    .await
+}
+
+/// Removes the remote `name` once the page confirmed its `removal`, while the remotes still read as `token` (GM-92).
+#[tauri::command]
+async fn remove_remote(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    token: String,
+    name: String,
+) -> Result<String, String> {
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not remove the remote",
+        move |root| remotes::remove(root, &token, &name),
+    )
+    .await
+}
+
 fn settings_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
@@ -2579,6 +2647,10 @@ pub fn run() {
             rename_branch,
             delete_branch,
             set_branch_upstream,
+            list_remotes,
+            add_remote,
+            update_remote,
+            remove_remote,
             load_settings,
             save_settings
         ])
