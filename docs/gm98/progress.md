@@ -1,9 +1,13 @@
-# GM-98 · Point d’arrêt après les jalons B et C
+# GM-98 · Destination, confirmation et exécution
 
 GM-98 reste **In Progress / Quality Gate Not Started**. Branche
 `feat/GM-84-branch-sync`. La [PR #13](https://github.com/PierreOudin/GitMiro-rust/pull/13)
 est en draft, avec `main` (`92a1dbe8`) pour base et `4fb662ec` côté distant.
 Le travail de cette session reste local.
+
+Le [contrat du push backend](../gm98-push-backend.md) couvre maintenant le
+push normal, la publication, le force-with-lease, les hooks, l’upstream opt-in,
+le créneau réseau et la vérification d’un résultat incertain.
 
 ## Point de reprise
 
@@ -42,7 +46,7 @@ et les refs d’origine restent intactes pendant ces commandes.
 Le contexte conserve les réglages HTTP, proxy, SSH et credentials pris en
 compte, avec l’allow-list restreinte par la politique Git et les redirections
 HTTP désactivées, y compris face aux réglages `http.<url>.followRedirects`.
-Le chemin des hooks est capturé pour le prochain jalon. L’observation utilise
+Le chemin des hooks est capturé pour l’exécution. L’observation utilise
 le service Git standard `git-upload-pack`. Une politique `push.gpgSign` active
 est explicitement refusée au lieu d’être désactivée. Les sorties brutes des
 serveurs et helpers restent côté Rust. Les DTO indiquent l’hôte réseau et
@@ -121,28 +125,46 @@ Commit d’implémentation B/C `34e25637cfa8b7a0fc7dc8df84c006dbd504ee2e`
   explicite le mode bloquant du socket accepté sous Winsock. Les contrôles de
   formatage et Clippy ainsi que `cargo test --locked --offline push::tests
   -- --test-threads=8` repassent sur le commit livré, avec 10 réussites.
-- À vérifier sous Git 2.39.5 avec `rust:1.94-bookworm` et la procédure
-  [GM-95](../gm95/git-2.39/run-in-container.sh). Relancer la sonde A/B et la
-  suite Rust, dont le rejeu de config runtime dans `remote-curl`, les tests
-  loopback et la lecture du graphe sans lazy fetch. Les résultats GM-96 et
-  GM-97 constituent la référence, pas une validation des présents commits.
 
-## Reprise au prochain jalon
+## Exécution du push confirmé
 
-- Réutiliser `push_transport::{Config, Scratch, Transport}` et
-  `Transport::command` pour l’invocation qui écrira. Consommer le snapshot
-  enregistré par `push::Pending` sous mutation, puis garder le contexte figé
-  jusqu’au résultat. Utiliser exclusivement l’OID source et la ref enregistrés,
-  avec une lease sur l’OID observé (vide si publication). Une absence annoncée
-  doit encore être protégée par la lease pendant l’écriture.
-- Valider le contexte de travail des hooks `pre-push` dans le dépôt isolé et
-  leur accès attendu aux refs et au worktree. Vérifier les réglages push
-  neutralisés, l’upstream opt-in après succès, les effets de concurrence,
-  l’annulation et la vérification distante après un résultat incertain.
-  Réutiliser `sync_context` et le créneau de `fetch::Fetches` pour la phase
-  réseau, puis `remotes::push_tracking_ref` et `branches::set_upstream` pour
-  revalider et appliquer l’upstream demandé.
-- Arbitrages à valider avant intégration produit. Refus des redirections HTTP
-  et des pushes signés, visibilité de l’URL masquée, compatibilité des hooks et
-  helpers qui dépendent du contexte Git d’origine. La validation globale et
-  les revues de la Story restent au jalon prévu.
+Commit d’implémentation `2a7f4a35f7c1c56078f45847b377fcdc4ec48d72`.
+
+- `push_execute::confirmed_push` revalide et consomme le jeton du
+  snapshot, puis lance Git avec une lease explicite et un seul refspec.
+  `push_transport::install_push_hook` laisse Git piloter le hook avec
+  stdin et arguments natifs. Le relais rend le dépôt réel accessible au
+  hook pendant que le transport du push reste figé.
+- Le même créneau couvre fetch, pull, push et relecture distante.
+  `push_execute::recheck` relit uniquement la destination du snapshot
+  après un résultat incertain. La fixture A/B d’annulation vérifie que la
+  relecture résiste au changement de l’URL configurée et n’écrit aucune ref.
+- Le suivi local utilise une comparaison de l’OID précédent. Si les
+  destinations de fetch et de push divergent, GitMiro laisse la ref de
+  suivi et l’upstream en place. Les refus des hooks locaux sont rapportés
+  séparément de la réussite distante.
+- Le test de masquage sans userinfo vérifie aussi que le chemin réseau
+  ne remonte pas dans l’aperçu.
+
+### Contrôles de l’exécution
+
+- Windows avec Git `2.51.0.windows.1`. Formatage et Clippy strict passent.
+  La suite Rust complète (`--test-threads=8`) donne 292 réussites, 0 échec
+  et 1 ignoré, dont 19 tests GM-98 réussis.
+- WSL Ubuntu avec Git `2.43.0`. Formatage et Clippy strict passent.
+  La suite Rust complète donne 293 réussites, 0 échec et 1 ignoré,
+  dont 19 tests GM-98 réussis.
+- Debian 12, image locale `rust:1.94-bookworm`, sans réseau. La sonde A/B
+  passe avec Git `2.39.5`. Les 19 tests GM-98 passent aussi avec le binaire
+  et les helpers Debian exécutés sous WSL. Sur la suite complète de ce
+  montage, 292 tests passent, 1 est ignoré et un test de clone 401 échoue.
+  Git omet déjà le userinfo dans ce diagnostic. Le test exige à la place
+  le marqueur de masquage. L’échec a été reproduit avec le même Git sur le
+  commit de référence `6f1f741a`, avant l’exécution GM-98.
+
+## Reprise
+
+L’intégration GM-99 peut s’appuyer sur les commandes et phases décrites dans
+le [contrat IPC](../gm98-push-backend.md#contrat-ipc). La validation globale
+de l’UX, la CI et les revues de la Story relèvent du jalon GM-100. Les
+résultats de l’étape locale et le résultat distant sont à afficher séparément.
