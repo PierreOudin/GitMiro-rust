@@ -22,6 +22,7 @@ mod conflict_side;
 mod fetch;
 mod pull;
 mod push;
+mod push_transport;
 mod remotes;
 mod reveal;
 mod settings;
@@ -2069,6 +2070,7 @@ struct AppStateInner {
     fetches: fetch::Fetches,
     /// The fetched upstream id a pull waits to have confirmed (GM-97): one at a time, replaced by the next pull.
     pending_pull: Mutex<Option<pull::Pending>>,
+    pending_push: Mutex<push::Pending>,
 }
 
 impl AppState {
@@ -2101,6 +2103,16 @@ async fn open_repository(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let summary = repository_summary(Path::new(&path))?;
+        let _mutation = state
+            .0
+            .mutation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *state
+            .0
+            .pending_push
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = push::Pending::default();
         // summary.path is the root Git reported; reusing it saves a Git spawn.
         *state
             .0
@@ -2670,35 +2682,60 @@ async fn pull_preview(
 async fn push_local_preview(
     state: tauri::State<'_, AppState>,
     path: String,
-    remote: String,
-    destination: String,
-) -> Result<push::LocalPreview, String> {
-    in_open_repository(
-        state,
-        path,
-        false,
-        "Could not prepare the push",
-        move |root| push::local_preview(root, &remote, &destination),
-    )
+    request: push::Request,
+) -> Result<push::LocalPreview, push::Issue> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _mutation = state
+            .0
+            .mutation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let root = state
+            .open_root(&path)
+            .map_err(|_| push::Issue::SnapshotStale)?;
+        state
+            .0
+            .pending_push
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .preview(Path::new(&root), request)
+    })
     .await
+    .map_err(|_| push::Issue::unavailable("Could not prepare the push"))?
 }
 
-/// Compares two local commit IDs; no remote state is implied.
+/// Checks a server-held confirmation and, for force-with-lease, the typed branch name.
 #[tauri::command]
-async fn push_analyze_graph(
+async fn push_validate_confirmation(
     state: tauri::State<'_, AppState>,
     path: String,
-    source_id: String,
-    remote_id: String,
-) -> Result<push::GraphAnalysis, String> {
-    in_open_repository(
-        state,
-        path,
-        false,
-        "Could not analyze push history",
-        move |root| push::analyze_graph(root, &source_id, &remote_id),
-    )
+    confirmation_token: String,
+    typed_destination: Option<String>,
+) -> Result<push::Confirmation, push::Issue> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _mutation = state
+            .0
+            .mutation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let root = state
+            .open_root(&path)
+            .map_err(|_| push::Issue::SnapshotStale)?;
+        state
+            .0
+            .pending_push
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .validate(
+                Path::new(&root),
+                &confirmation_token,
+                typed_destination.as_deref(),
+            )
+    })
     .await
+    .map_err(|_| push::Issue::unavailable("Could not validate push confirmation"))?
 }
 
 /// Explicitly checks one push destination without changing remote or local refs.
@@ -2706,28 +2743,29 @@ async fn push_analyze_graph(
 async fn push_observe_remote(
     state: tauri::State<'_, AppState>,
     path: String,
-    remote: String,
-    destination: String,
-    branches_token: String,
-    remotes_token: String,
+    preview_token: String,
     operation_id: String,
-) -> Result<push::RemoteObservation, String> {
+) -> Result<push::RemoteObservation, push::Issue> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let running = state.0.fetches.start(&operation_id)?;
-        let root = state.open_root(&path)?;
+        let running = state
+            .0
+            .fetches
+            .start(&operation_id)
+            .map_err(push::Issue::unavailable)?;
+        let root = state
+            .open_root(&path)
+            .map_err(|_| push::Issue::SnapshotStale)?;
         push::observe(
             Path::new(&root),
-            &remote,
-            &destination,
-            &branches_token,
-            &remotes_token,
+            &preview_token,
             &operation_id,
             &sync_context(&state, &running),
+            &state.0.pending_push,
         )
     })
     .await
-    .map_err(|error| format!("Could not verify push destination: {error}"))?
+    .map_err(|_| push::Issue::unavailable("Could not verify push destination"))?
 }
 
 /// Pulls the current branch `refname` (still at `expected_id`) fast-forward only, after fetching its upstream's remote
@@ -2932,7 +2970,7 @@ pub fn run() {
             cancel_fetch,
             pull_preview,
             push_local_preview,
-            push_analyze_graph,
+            push_validate_confirmation,
             push_observe_remote,
             pull_branch,
             confirm_pull,

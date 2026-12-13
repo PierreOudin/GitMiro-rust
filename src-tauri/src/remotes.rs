@@ -144,7 +144,11 @@ pub(crate) fn read(root: &Path) -> Result<State, String> {
     .stdout;
     let entries = label_own(parse_config(&all), &parse_config(&own));
     let refs = parse_refs(&listed);
-    let raw = raw_remotes(&entries);
+    let raw = raw_remotes(
+        entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.value.as_deref())),
+    );
     let rewrites = entries.iter().any(|entry| entry.key.starts_with("url."));
     let mut remotes = Vec::new();
     let mut all_effective = Vec::new();
@@ -239,10 +243,10 @@ fn remote_key(key: &str) -> Option<(&str, &str)> {
 }
 
 /// The remotes in the order Git first reads them, with their stored values.
-fn raw_remotes(entries: &[Entry]) -> Vec<Raw> {
+fn raw_remotes<'a>(entries: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<Raw> {
     let mut raw: Vec<Raw> = Vec::new();
-    for entry in entries {
-        let Some((name, variable)) = remote_key(&entry.key) else {
+    for (key, value) in entries {
+        let Some((name, variable)) = remote_key(key) else {
             continue;
         };
         let index = match raw.iter().position(|remote| remote.name == name) {
@@ -263,7 +267,7 @@ fn raw_remotes(entries: &[Entry]) -> Vec<Raw> {
             "fetch" => &mut raw[index].refspecs,
             _ => continue,
         };
-        values.push(entry.value.clone().unwrap_or_default());
+        values.push(value.unwrap_or_default().to_owned());
     }
     raw
 }
@@ -279,62 +283,40 @@ pub(crate) fn effective_urls(root: &Path, name: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
-/// Resolve the single push destination, refusing a second insteadOf rewrite on direct use.
-/// The returned URL is secret and must never be serialized or logged without redaction.
-pub(crate) fn checked_push_url(root: &Path, state: &State, name: &str) -> Result<String, String> {
-    find(state, name)?;
-    let mirror_key = format!("remote.{name}.mirror");
-    let vcs_key = format!("remote.{name}.vcs");
-    if state.entries.iter().any(|entry| entry.key == vcs_key) {
-        return Err("The remote selects a custom VCS helper".to_owned());
-    }
-    if let Some(entry) = state
-        .entries
+/// Checks the push remote and, if requested, derives the future upstream from
+/// the same captured configuration used to resolve the push URL.
+pub(crate) fn push_tracking_ref<'a>(
+    entries: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+    name: &str,
+    destination: &str,
+    set_upstream: bool,
+) -> Result<Option<String>, String> {
+    let remotes = raw_remotes(entries);
+    let remote = remotes
         .iter()
-        .rev()
-        .find(|entry| entry.key == mirror_key)
+        .find(|remote| remote.name == name)
+        .ok_or("The push remote is not configured")?;
+    if remotes
+        .iter()
+        .any(|other| other.name != name && collide(remote, other))
     {
-        let value = entry.value.as_deref().unwrap_or("true");
-        let is_false = matches!(
-            value.to_ascii_lowercase().as_str(),
-            "false" | "no" | "off" | "0" | ""
-        );
-        if !is_false {
-            // Refuse true as well as invalid or unusual values; no mirror must run from this path.
-            return Err(
-                "The remote is configured for mirroring or has an invalid mirror setting"
-                    .to_owned(),
-            );
-        }
+        return Err("The push remote has overlapping tracking namespaces".to_owned());
     }
-    let output = execute_ok(
-        git_in(root, &["remote", "get-url", "--push", "--all", "--", name]),
-        Collect::default(),
-    )
-    .map_err(|_| "Could not resolve the push destination".to_owned())?;
-    let text = std::str::from_utf8(&output.stdout)
-        .map_err(|_| "The push destination is not UTF-8".to_owned())?;
-    let urls: Vec<_> = text.lines().collect();
-    if urls.len() != 1 {
-        return Err("The remote must have exactly one push destination".to_owned());
+    if !set_upstream {
+        return Ok(None);
     }
-    let url = urls[0];
-    crate::fetch::check_fetch_url(url)
-        .map_err(|_| "The push destination uses an unsafe URL or transport".to_owned())?;
-    if state.entries.iter().any(|entry| {
-        entry.key.starts_with("url.")
-            && entry.key.ends_with(".insteadof")
-            && entry
-                .value
-                .as_ref()
-                .is_some_and(|prefix| url.starts_with(prefix))
-    }) {
-        return Err(
-            "The push URL would be rewritten again when queried; the destination is ambiguous"
-                .to_owned(),
-        );
+    let space = namespace(name);
+    if !remote
+        .refspecs
+        .iter()
+        .all(|spec| stays_inside(spec, &space))
+    {
+        return Err("The upstream fetch mapping can write outside the remote namespace".to_owned());
     }
-    Ok(url.to_owned())
+    tracking_ref(&remote.refspecs, destination)
+        .map_err(|_| "The upstream fetch mapping is ambiguous".to_owned())?
+        .map(Some)
+        .ok_or_else(|| "No tracking ref maps to the requested upstream".to_owned())
 }
 
 pub(crate) fn namespace(name: &str) -> String {

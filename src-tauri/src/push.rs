@@ -1,418 +1,666 @@
-//! GM-98: local push preparation. No remote state is inferred from tracking refs.
+//! GM-98 preparation and confirmation. All data that could authorize a
+//! future push is held by Rust, and remote refs come only from an observation.
 use crate::{
-    CLONE_PROTOCOLS, Collect, Stop,
-    branches::{self, Head},
-    execute, fetch, git_in, git_output, is_object_id, network_error, remotes, stdout_text,
+    Collect, Stop,
+    branches::UpstreamConfig,
+    execute, fetch, git_in, git_output, is_object_id, network_error,
+    push_transport::{Config, Scratch, Transport, unsupported_repo_env},
+    remotes,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    path::Path,
-    process::Stdio,
-    sync::{PoisonError, atomic::Ordering},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
 };
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mode {
+    Normal,
+    ForceWithLease,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Request {
+    remote: String,
+    destination: String,
+    mode: Mode,
+    #[serde(default)]
+    set_upstream: bool,
+}
+
 #[derive(Debug, Serialize)]
-pub(crate) struct LocalPreview {
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Issue {
+    SnapshotStale,
+    SecurityRefusal { message: String },
+    RemoteUnknown { reason: UnknownReason },
+    ConfirmationMismatch,
+    Unavailable { message: String },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UnknownReason {
+    Authentication,
+    Cancelled,
+    Transport,
+    InvalidResponse,
+}
+
+impl Issue {
+    fn refused(message: impl Into<String>) -> Self {
+        Self::SecurityRefusal {
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn unavailable(message: impl Into<String>) -> Self {
+        Self::Unavailable {
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Target {
     source_ref: String,
     source_id: String,
     remote: String,
     destination: String,
+    refspec: String,
     push_url: String,
-    branches_token: String,
-    remotes_token: String,
-    /// A local preview has not contacted the server.
+    current_upstream: Option<String>,
+    mode: Mode,
+    set_upstream: bool,
+    proposed_tracking_ref: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct LocalPreview {
+    #[serde(flatten)]
+    target: Target,
+    preview_token: String,
     remote_state: &'static str,
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct RemoteObservation {
-    operation_id: String,
-    remote: String,
-    destination: String,
-    /// `None` means no matching ref was announced by a successfully queried server.
-    observed_id: Option<String>,
+#[derive(Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum RemoteRef {
+    Present { id: String },
+    Absent,
 }
 
-/// Local graph analysis; the supplied ID is not a server observation.
-#[derive(Debug, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct GraphAnalysis {
-    remote_is_ancestor: bool,
+    remote_is_ancestor: Option<bool>,
+    outgoing_count: usize,
+    outgoing_ids: Vec<String>,
     lost_count: usize,
     lost_ids: Vec<String>,
+    total_count: usize,
 }
 
-pub(crate) fn analyze_graph(
-    root: &Path,
-    source_id: &str,
-    remote_id: &str,
-) -> Result<GraphAnalysis, String> {
-    if !is_object_id(source_id) || !is_object_id(remote_id) {
-        return Err("Invalid commit ID".to_owned());
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum Preparation {
+    Confirmable {
+        confirmation_token: String,
+        graph: GraphAnalysis,
+    },
+    SecurityRefusal {
+        message: String,
+        graph: Option<GraphAnalysis>,
+    },
+}
+
+#[derive(Serialize)]
+pub(crate) struct RemoteObservation {
+    operation_id: String,
+    #[serde(flatten)]
+    target: Target,
+    remote_state: RemoteRef,
+    preparation: Preparation,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Confirmation {
+    #[serde(flatten)]
+    target: Target,
+    remote_state: RemoteRef,
+    graph: GraphAnalysis,
+}
+
+#[derive(PartialEq, Eq)]
+struct Repository {
+    root: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    objects: PathBuf,
+    object_format: String,
+}
+
+impl Repository {
+    fn read(root: &Path) -> Result<Self, String> {
+        if unsupported_repo_env() {
+            return Err("The Git environment overrides repository or history paths".to_owned());
+        }
+        let error = "Could not identify the push repository";
+        let output = git_output(
+            root,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--absolute-git-dir",
+                "--git-common-dir",
+                "--git-path",
+                "objects",
+                "--show-object-format",
+            ],
+        )
+        .map_err(|_| error)?;
+        if !output.status.success() {
+            return Err(error.to_owned());
+        }
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| error)?;
+        let lines: Vec<_> = text.lines().collect();
+        let [git_dir, common_dir, objects, object_format] = lines.as_slice() else {
+            return Err(error.to_owned());
+        };
+        let paths = [git_dir, common_dir, objects].map(PathBuf::from);
+        if !paths.iter().all(|path| path.is_absolute())
+            || !matches!(*object_format, "sha1" | "sha256")
+        {
+            return Err(error.to_owned());
+        }
+        let [git_dir, common_dir, objects] = paths;
+        Ok(Self {
+            root: root.to_owned(),
+            git_dir,
+            common_dir,
+            objects,
+            object_format: (*object_format).to_owned(),
+        })
     }
-    if std::env::var_os("GIT_GRAFT_FILE").is_some() {
-        return Err("Cannot prove ancestry with an alternate graft file".to_owned());
+
+    fn check_history(&self) -> Result<(), String> {
+        for (path, message) in [
+            (
+                self.common_dir.join("shallow"),
+                "Cannot prove ancestry in a shallow repository",
+            ),
+            (
+                self.common_dir.join("info/grafts"),
+                "Cannot prove ancestry with grafts configured",
+            ),
+        ] {
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => return Err(message.to_owned()),
+                Err(error) if error.kind() == ErrorKind::NotFound => (),
+                Err(_) => return Err("Cannot check Git history metadata".to_owned()),
+            }
+        }
+        Ok(())
     }
-    let shallow = git_output(root, &["rev-parse", "--is-shallow-repository"])?;
-    if !shallow.status.success() || stdout_text(&shallow) != "false" {
-        return Err("Cannot prove ancestry in a shallow repository".to_owned());
+}
+
+struct Intent {
+    repository: Repository,
+    request: Request,
+    target: Target,
+    upstream_config: UpstreamConfig,
+    transport: Transport,
+}
+
+impl Intent {
+    fn read(root: &Path, request: Request) -> Result<Self, Issue> {
+        if !request.destination.starts_with("refs/heads/")
+            || !valid_ref(root, &request.destination)?
+        {
+            return Err(Issue::refused(
+                "The destination must be an exact branch ref",
+            ));
+        }
+        if !valid_ref(
+            root,
+            &format!("refs/remotes/{}/gitmiro-check", request.remote),
+        )? {
+            return Err(Issue::refused("Invalid push remote name"));
+        }
+        let repository = Repository::read(root).map_err(Issue::refused)?;
+        let (refname, id, current_upstream) = source(root)?;
+        let config = Config::read(root).map_err(Issue::refused)?;
+        let branch = refname
+            .strip_prefix("refs/heads/")
+            .expect("source is a branch ref");
+        let upstream_setting = |key| {
+            let key = format!("branch.{branch}.{key}");
+            let values: Vec<_> = config.values(&key).map(Option::unwrap_or_default).collect();
+            (!values.is_empty()).then(|| values.join("\n"))
+        };
+        let upstream_config = UpstreamConfig {
+            remote: upstream_setting("remote"),
+            merge: upstream_setting("merge"),
+        };
+        let proposed_tracking_ref = remotes::push_tracking_ref(
+            config.entries(),
+            &request.remote,
+            &request.destination,
+            request.set_upstream,
+        )
+        .map_err(Issue::refused)?;
+        if let Some(tracking) = &proposed_tracking_ref
+            && !valid_ref(root, tracking)?
+        {
+            return Err(Issue::refused(
+                "The proposed upstream tracking ref is invalid",
+            ));
+        }
+        let transport = Transport::capture(root, &repository.common_dir, &request.remote, &config)
+            .map_err(Issue::refused)?;
+        let target = Target {
+            source_ref: refname,
+            refspec: format!("{id}:{}", request.destination),
+            source_id: id,
+            remote: request.remote.clone(),
+            destination: request.destination.clone(),
+            push_url: transport.display_url(),
+            current_upstream,
+            mode: request.mode,
+            set_upstream: request.set_upstream,
+            proposed_tracking_ref,
+        };
+        Ok(Self {
+            repository,
+            request,
+            target,
+            upstream_config,
+            transport,
+        })
     }
-    let path = git_output(root, &["rev-parse", "--git-path", "info/grafts"])?;
-    if !path.status.success() {
-        return Err("Cannot inspect grafts".to_owned());
+
+    fn revalidate(&self, root: &Path) -> Result<(), Issue> {
+        let current = Self::read(root, self.request.clone()).map_err(|_| Issue::SnapshotStale)?;
+        if self.repository != current.repository
+            || self.target.source_ref != current.target.source_ref
+            || self.target.source_id != current.target.source_id
+            || self.target.current_upstream != current.target.current_upstream
+            || self.target.proposed_tracking_ref != current.target.proposed_tracking_ref
+            || self.upstream_config != current.upstream_config
+            || self.transport != current.transport
+        {
+            return Err(Issue::SnapshotStale);
+        }
+        Ok(())
     }
-    let grafts = root.join(stdout_text(&path));
-    match std::fs::metadata(grafts) {
-        Ok(_) => return Err("Cannot prove ancestry with grafts configured".to_owned()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(_) => return Err("Cannot inspect grafts".to_owned()),
+}
+
+fn source(root: &Path) -> Result<(String, String, Option<String>), Issue> {
+    let refused = || Issue::refused("Push requires a current branch with a local commit");
+    let head = git_output(root, &["symbolic-ref", "--quiet", "HEAD"]).map_err(|_| refused())?;
+    let refname = crate::stdout_text(&head);
+    if !head.status.success() || !refname.starts_with("refs/heads/") {
+        return Err(refused());
     }
-    let mut ancestry = git_in(
+    // Read only the current ref and its upstream, without status or tracking
+    // ancestry walks, which could inspect missing objects in a partial clone.
+    let mut command = git_in(
         root,
         &[
-            "--no-replace-objects",
-            "merge-base",
-            "--is-ancestor",
-            "--end-of-options",
-            remote_id,
-            source_id,
-        ],
-    );
-    // Missing promisor objects must not trigger an implicit fetch, even on Git versions that do not
-    // recognize GIT_NO_LAZY_FETCH. An empty protocol allow-list rejects every transport.
-    ancestry
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "");
-    let (result, _) = execute(ancestry, Collect::default())?;
-    let remote_is_ancestor = match result.status.code() {
-        Some(0) => true,
-        Some(1) => false,
-        _ => return Err("Cannot prove ancestry; the commit objects may be missing".to_owned()),
-    };
-    let mut history = git_in(
-        root,
-        &[
-            "--no-replace-objects",
-            "rev-list",
-            "--topo-order",
-            remote_id,
-            "--not",
-            source_id,
+            "for-each-ref",
+            "--format=%(HEAD)%00%(refname)%00%(objecttype)%00%(objectname)%00%(upstream)",
             "--",
+            &refname,
         ],
     );
-    history
+    command
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "");
-    let (result, _) = execute(history, Collect::default())?;
-    if !result.status.success() {
-        return Err("Cannot enumerate the remote history".to_owned());
+    let output = crate::execute_ok(command, Collect::default()).map_err(|_| refused())?;
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| refused())?;
+    for line in text.lines() {
+        let fields: Vec<_> = line.split('\0').collect();
+        if let ["*", current, "commit", id, upstream] = fields.as_slice()
+            && *current == refname
+            && is_object_id(id)
+        {
+            return Ok((
+                refname,
+                (*id).to_owned(),
+                upstream
+                    .starts_with("refs/")
+                    .then(|| (*upstream).to_owned()),
+            ));
+        }
     }
-    let text = std::str::from_utf8(&result.stdout).map_err(|_| "Invalid Git history output")?;
-    let ids: Vec<_> = text.lines().collect();
-    if ids.iter().any(|id| !is_object_id(id)) {
-        return Err("Invalid Git history output".to_owned());
-    }
-    Ok(GraphAnalysis {
-        remote_is_ancestor,
-        lost_count: ids.len(),
-        lost_ids: ids.into_iter().take(50).map(str::to_owned).collect(),
-    })
+    Err(refused())
 }
 
-/// Explicit, read-only observation. Tokens and effective URL are checked before and after the network call.
+fn valid_ref(root: &Path, name: &str) -> Result<bool, Issue> {
+    if name.contains('\0') {
+        return Ok(false);
+    }
+    git_output(root, &["check-ref-format", name])
+        .map(|output| output.status.success())
+        .map_err(|_| Issue::unavailable("Could not validate a push ref"))
+}
+
+#[derive(Default)]
+pub(crate) struct Pending(Option<(String, Snapshot)>);
+
+enum Snapshot {
+    Preview(Arc<Intent>),
+    Confirmation {
+        intent: Arc<Intent>,
+        remote: RemoteRef,
+        graph: GraphAnalysis,
+    },
+}
+
+impl Pending {
+    fn replace(&mut self, snapshot: Snapshot) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        self.0 = Some((token.clone(), snapshot));
+        token
+    }
+
+    fn get(&self, root: &Path, token: &str) -> Result<&Snapshot, Issue> {
+        self.0
+            .as_ref()
+            .filter(|(current, snapshot)| {
+                let intent = match snapshot {
+                    Snapshot::Preview(intent) | Snapshot::Confirmation { intent, .. } => intent,
+                };
+                current == token && intent.repository.root == root
+            })
+            .map(|(_, snapshot)| snapshot)
+            .ok_or(Issue::SnapshotStale)
+    }
+
+    pub(crate) fn preview(&mut self, root: &Path, request: Request) -> Result<LocalPreview, Issue> {
+        self.0 = None;
+        let intent = Arc::new(Intent::read(root, request)?);
+        let target = intent.target.clone();
+        let preview_token = self.replace(Snapshot::Preview(intent));
+        Ok(LocalPreview {
+            target,
+            preview_token,
+            remote_state: "unknown",
+        })
+    }
+
+    /// Validates the exact stored confirmation without contacting the server.
+    /// A future executor must revalidate on consumption and use these stored
+    /// inputs, with an explicit lease, through the same Transport::command.
+    pub(crate) fn validate(
+        &mut self,
+        root: &Path,
+        token: &str,
+        typed_destination: Option<&str>,
+    ) -> Result<Confirmation, Issue> {
+        let Snapshot::Confirmation {
+            intent,
+            remote,
+            graph,
+        } = self.get(root, token)?
+        else {
+            return Err(Issue::SnapshotStale);
+        };
+        if intent.revalidate(root).is_err()
+            || analyze_graph(&intent.repository, &intent.target.source_id, remote).as_ref()
+                != Ok(graph)
+        {
+            self.0 = None;
+            return Err(Issue::SnapshotStale);
+        }
+        if intent.request.mode == Mode::ForceWithLease
+            && typed_destination != intent.request.destination.strip_prefix("refs/heads/")
+        {
+            return Err(Issue::ConfirmationMismatch);
+        }
+        Ok(Confirmation {
+            target: intent.target.clone(),
+            remote_state: remote.clone(),
+            graph: graph.clone(),
+        })
+    }
+}
+
 pub(crate) fn observe(
     root: &Path,
-    remote: &str,
-    destination: &str,
-    branches_token: &str,
-    remotes_token: &str,
+    token: &str,
     operation_id: &str,
     context: &fetch::Context<'_>,
-) -> Result<RemoteObservation, String> {
-    let url = {
-        let _guard = context
+    pending: &Mutex<Pending>,
+) -> Result<RemoteObservation, Issue> {
+    let intent = {
+        let _mutation = context
             .mutation
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let preview = local_preview(root, remote, destination)?;
-        if preview.branches_token != branches_token || preview.remotes_token != remotes_token {
-            return Err("The push preview is stale".to_owned());
+        let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Snapshot::Preview(intent) = pending.get(root, token)? else {
+            return Err(Issue::SnapshotStale);
+        };
+        let intent = Arc::clone(intent);
+        if let Err(stale) = intent.revalidate(root) {
+            pending.0 = None;
+            return Err(stale);
         }
-        let state = remotes::checked(root, remotes_token)?;
-        remotes::checked_push_url(root, &state, remote)?
+        intent
     };
-    if context.cancel.load(Ordering::Relaxed) {
-        return Err("Remote verification cancelled before launch".to_owned());
+
+    let remote_state = observe_ref(&intent, context)?;
+    let _mutation = context
+        .mutation
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+    pending.get(root, token)?;
+    pending.0 = None;
+    intent.revalidate(root)?;
+    let preparation =
+        match analyze_graph(&intent.repository, &intent.target.source_id, &remote_state) {
+            Err(message) => Preparation::SecurityRefusal {
+                message,
+                graph: None,
+            },
+            Ok(graph) => {
+                let refusal = match (intent.request.mode, &remote_state, graph.remote_is_ancestor) {
+                    (Mode::Normal, _, Some(false)) => Some("Normal push requires a fast-forward"),
+                    (Mode::ForceWithLease, RemoteRef::Absent, _) => {
+                        Some("Force-with-lease requires an existing remote branch")
+                    }
+                    _ => None,
+                };
+                match refusal {
+                    Some(message) => Preparation::SecurityRefusal {
+                        message: message.to_owned(),
+                        graph: Some(graph),
+                    },
+                    None => Preparation::Confirmable {
+                        confirmation_token: pending.replace(Snapshot::Confirmation {
+                            intent: Arc::clone(&intent),
+                            remote: remote_state.clone(),
+                            graph: graph.clone(),
+                        }),
+                        graph,
+                    },
+                }
+            }
+        };
+    Ok(RemoteObservation {
+        operation_id: operation_id.to_owned(),
+        target: intent.target.clone(),
+        remote_state,
+        preparation,
+    })
+}
+
+fn observe_ref(intent: &Intent, context: &fetch::Context<'_>) -> Result<RemoteRef, Issue> {
+    let unknown = |reason| Issue::RemoteUnknown { reason };
+    let cancelled = || context.cancel.load(Ordering::Relaxed);
+    if cancelled() {
+        return Err(unknown(UnknownReason::Cancelled));
     }
-    let mut command = (context.git)();
+    let scratch = Scratch::new(&intent.repository.object_format).map_err(Issue::refused)?;
+    let mut command = intent
+        .transport
+        .command(&scratch, &intent.repository.root, (context.git)())
+        .map_err(Issue::refused)?;
     command
-        .arg("-C")
-        .arg(root)
         .args([
             "ls-remote",
             "--refs",
             "--upload-pack=git-upload-pack",
             "--",
-            &url,
-            destination,
+            &intent.target.remote,
+            &intent.target.destination,
         ])
-        .env("LC_ALL", "C")
-        .env("GIT_ALLOW_PROTOCOL", CLONE_PROTOCOLS.join(":"))
         .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
         .env(
             "GIT_HTTP_LOW_SPEED_TIME",
             context.stall.as_secs().to_string(),
-        )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        );
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let result = execute(
+    let (output, _) = execute(
         command,
         Collect {
             stop: Stop::WhenSet(context.cancel),
             ..Collect::default()
         },
-    );
-    let (output, _) = result.map_err(|_| {
-        "Remote verification failed or was cancelled; remote state is unknown".to_owned()
+    )
+    .map_err(|_| {
+        unknown(if cancelled() {
+            UnknownReason::Cancelled
+        } else {
+            UnknownReason::Transport
+        })
     })?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("[Git output was cut:") {
+        return Err(unknown(UnknownReason::InvalidResponse));
+    }
     if !output.status.success() {
-        let state = remotes::read(root)?;
-        let secrets = remotes::secrets(&state, &[&url]);
-        return Err(remotes::redact_text(
-            &network_error(&output, "verify the push destination"),
-            &secrets,
-        ));
-    }
-    let text =
-        std::str::from_utf8(&output.stdout).map_err(|_| "Invalid remote response".to_owned())?;
-    let mut lines = text.lines();
-    let observed_id = match lines.next() {
-        None => None,
-        Some(line) => {
-            let (id, name) = line.split_once('\t').ok_or("Invalid remote response")?;
-            if name != destination || !is_object_id(id) || lines.next().is_some() {
-                return Err("Invalid remote response".to_owned());
-            }
-            Some(id.to_owned())
+        if [301, 302, 303, 307, 308].iter().any(|status| {
+            stderr.contains(&format!("returned error: {status}"))
+                || stderr.contains(&format!("http_code = {status}"))
+        }) {
+            return Err(Issue::refused(
+                "HTTP redirects are disabled for push destination verification",
+            ));
         }
-    };
-    {
-        let _guard = context
-            .mutation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let preview = local_preview(root, remote, destination)?;
-        let state = remotes::checked(root, remotes_token)?;
-        if preview.branches_token != branches_token
-            || remotes::checked_push_url(root, &state, remote)? != url
+        if stderr.contains("transport '") && stderr.contains("' not allowed") {
+            return Err(Issue::refused(
+                "The Git transport protocol is disabled by policy",
+            ));
+        }
+        // Classify with the existing Git mapping but never return text from a
+        // remote, credential helper or SSH program: it may print credentials.
+        let reason = if network_error(&output, "verify the push destination")
+            .starts_with("Authentication failed:")
         {
-            return Err("The push preview changed during remote verification".to_owned());
-        }
+            UnknownReason::Authentication
+        } else {
+            UnknownReason::Transport
+        };
+        return Err(unknown(reason));
     }
-    Ok(RemoteObservation {
-        operation_id: operation_id.to_owned(),
-        remote: remote.to_owned(),
-        destination: destination.to_owned(),
-        observed_id,
-    })
+    let invalid = || unknown(UnknownReason::InvalidResponse);
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| invalid())?;
+    let mut observed = RemoteRef::Absent;
+    for line in text.lines() {
+        let (id, name) = line.split_once('\t').ok_or_else(invalid)?;
+        if name != intent.target.destination {
+            // ls-remote patterns can also match a slash-delimited suffix.
+            continue;
+        }
+        if !matches!(observed, RemoteRef::Absent)
+            || !is_object_id(id)
+            || id.bytes().all(|byte| byte == b'0')
+        {
+            return Err(invalid());
+        }
+        observed = RemoteRef::Present { id: id.to_owned() };
+    }
+    Ok(observed)
 }
 
-pub(crate) fn local_preview(
-    root: &Path,
-    remote: &str,
-    destination: &str,
-) -> Result<LocalPreview, String> {
-    if !destination.starts_with("refs/heads/")
-        || !git_output(root, &["check-ref-format", destination])?
-            .status
-            .success()
-    {
-        return Err("The destination must be an exact branch ref".to_owned());
-    }
-    let branches = branches::read(root)?.branches;
-    let (source_ref, source_id) = match &branches.head {
-        Head::Attached { refname, id, .. } => (refname.clone(), id.clone()),
-        _ => return Err("Push requires a current branch with a commit".to_owned()),
+fn analyze_graph(
+    repository: &Repository,
+    source: &str,
+    observed: &RemoteRef,
+) -> Result<GraphAnalysis, String> {
+    repository.check_history()?;
+    let remote = match observed {
+        RemoteRef::Present { id } => Some(id.as_str()),
+        RemoteRef::Absent => None,
     };
-    let state = remotes::read(root)?;
-    let url = remotes::checked_push_url(root, &state, remote)?;
-    Ok(LocalPreview {
-        source_ref,
-        source_id,
-        remote: remote.to_owned(),
-        destination: destination.to_owned(),
-        push_url: remotes::redact(&url),
-        branches_token: branches.token,
-        remotes_token: state.remotes.token,
-        remote_state: "unknown",
+    if !is_object_id(source)
+        || remote.is_some_and(|id| id.len() != source.len() || !is_object_id(id))
+    {
+        return Err("The source and remote commit IDs have incompatible formats".to_owned());
+    }
+    let scratch = Scratch::new(&repository.object_format)?;
+    let graph_command = || {
+        let mut command = scratch.command(&repository.root, crate::git_command());
+        command
+            .env("GIT_OBJECT_DIRECTORY", &repository.objects)
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .args(["-c", "core.commitGraph=false"]);
+        command
+    };
+    for id in std::iter::once(source).chain(remote) {
+        let mut command = graph_command();
+        command.args(["cat-file", "-t", id]);
+        let (output, _) =
+            execute(command, Collect::default()).map_err(|_| "Could not inspect commit objects")?;
+        if !output.status.success() || crate::stdout_text(&output) != "commit" {
+            return Err("Cannot prove history; a commit object is missing or invalid".to_owned());
+        }
+    }
+    let range = remote.map_or_else(|| source.to_owned(), |id| format!("{source}...{id}"));
+    let mut command = graph_command();
+    command.args(["rev-list", "--topo-order", "--left-right", &range, "--"]);
+    let (output, _) = execute(
+        command,
+        Collect {
+            stdout_limit: 8 * 1024 * 1024,
+            ..Collect::default()
+        },
+    )
+    .map_err(|_| "Could not enumerate the complete push history")?;
+    if !output.status.success() {
+        return Err("Cannot prove history; required commit objects may be missing".to_owned());
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| "Invalid Git history output")?;
+    let mut outgoing_ids = Vec::new();
+    let mut lost_ids = Vec::new();
+    for line in text.lines() {
+        let (bucket, id) = match line.as_bytes().first() {
+            Some(b'<') => (&mut outgoing_ids, &line[1..]),
+            Some(b'>') if remote.is_none() => (&mut outgoing_ids, &line[1..]),
+            Some(b'>') => (&mut lost_ids, &line[1..]),
+            _ => return Err("Invalid Git history output".to_owned()),
+        };
+        if id.len() != source.len() || !is_object_id(id) {
+            return Err("Invalid Git history output".to_owned());
+        }
+        bucket.push(id.to_owned());
+    }
+    Ok(GraphAnalysis {
+        remote_is_ancestor: remote.map(|_| lost_ids.is_empty()),
+        outgoing_count: outgoing_ids.len(),
+        lost_count: lost_ids.len(),
+        total_count: outgoing_ids.len() + lost_ids.len(),
+        outgoing_ids,
+        lost_ids,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{analyze_graph, local_preview, observe};
-    use crate::{fetch::Context, regression_tests::TempRepo, test_dirs::TempDir};
-    use std::{
-        sync::{Mutex, atomic::AtomicBool},
-        time::Duration,
-    };
-
-    #[test]
-    fn preview_is_local_redacted_and_rejects_ambiguous_destinations() {
-        let repo = TempRepo::new();
-        repo.commit_file("file", "one", "one");
-        repo.git(&["remote", "add", "origin", "https://example.invalid/fetch"]);
-        repo.git(&[
-            "config",
-            "remote.origin.pushurl",
-            "https://user:secret@example.invalid/repo?token=secret",
-        ]);
-        let preview = local_preview(&repo.path, "origin", "refs/heads/main").unwrap();
-        assert_eq!(preview.remote_state, "unknown");
-        assert!(!preview.push_url.contains("secret"));
-        assert!(local_preview(&repo.path, "origin", "refs/tags/v1").is_err());
-        assert!(local_preview(&repo.path, "origin", "refs/heads/*").is_err());
-        repo.git(&[
-            "config",
-            "--add",
-            "remote.origin.pushurl",
-            "https://example.invalid/another",
-        ]);
-        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_err());
-    }
-
-    #[test]
-    fn preview_rejects_second_rewrite() {
-        let repo = TempRepo::new();
-        repo.commit_file("file", "one", "one");
-        repo.git(&["remote", "add", "origin", "probe:first"]);
-        repo.git(&[
-            "config",
-            "url.https://example.invalid/push.pushInsteadOf",
-            "probe:first",
-        ]);
-        repo.git(&[
-            "config",
-            "url.https://example.invalid/other.insteadOf",
-            "https://example.invalid/push",
-        ]);
-        assert!(
-            local_preview(&repo.path, "origin", "refs/heads/main")
-                .unwrap_err()
-                .contains("rewritten again")
-        );
-    }
-
-    #[test]
-    fn preview_refuses_mirror_and_custom_vcs() {
-        let repo = TempRepo::new();
-        repo.commit_file("file", "one", "one");
-        repo.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
-        repo.git(&["config", "remote.origin.mirror", "true"]);
-        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_err());
-        repo.git(&["config", "remote.origin.mirror", "false"]);
-        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_ok());
-        repo.git(&["config", "remote.origin.vcs", "helper"]);
-        assert!(local_preview(&repo.path, "origin", "refs/heads/main").is_err());
-    }
-
-    #[test]
-    fn graph_analysis_ignores_replace_and_refuses_grafts_and_missing_objects() {
-        let repo = TempRepo::new();
-        repo.commit_file("file", "one", "one");
-        let base = repo.text(&["rev-parse", "HEAD"]).trim().to_owned();
-        repo.commit_file("file", "two", "two");
-        let next = repo.text(&["rev-parse", "HEAD"]).trim().to_owned();
-        let forward = analyze_graph(&repo.path, &next, &base).unwrap();
-        assert!(forward.remote_is_ancestor);
-        assert_eq!(forward.lost_count, 0);
-        repo.git(&["replace", &next, &base]);
-        let rewind = analyze_graph(&repo.path, &base, &next).unwrap();
-        assert!(!rewind.remote_is_ancestor);
-        assert_eq!(rewind.lost_ids, vec![next.clone()]);
-        assert!(analyze_graph(&repo.path, &base, &"0".repeat(base.len())).is_err());
-        std::fs::write(repo.path.join(".git/info/grafts"), "").unwrap();
-        assert!(analyze_graph(&repo.path, &base, &next).is_err());
-        std::fs::remove_file(repo.path.join(".git/info/grafts")).unwrap();
-        std::fs::write(repo.path.join(".git/shallow"), format!("{base}\n")).unwrap();
-        assert!(analyze_graph(&repo.path, &base, &next).is_err());
-    }
-
-    #[test]
-    fn graph_analysis_never_fetches_missing_promisor_objects() {
-        let repo = TempRepo::new();
-        repo.commit_file("local", "local", "local");
-        let source = repo.text(&["rev-parse", "HEAD"]).trim().to_owned();
-        let other = TempRepo::new();
-        other.commit_file("remote", "remote", "remote");
-        let missing = other.text(&["rev-parse", "HEAD"]).trim().to_owned();
-        repo.git(&["remote", "add", "promisor", other.path.to_str().unwrap()]);
-        repo.git(&["config", "remote.promisor.promisor", "true"]);
-        repo.git(&["config", "remote.promisor.partialclonefilter", "blob:none"]);
-        repo.git(&["config", "extensions.partialClone", "promisor"]);
-        assert!(analyze_graph(&repo.path, &source, &missing).is_err());
-        let loose = repo
-            .path
-            .join(".git/objects")
-            .join(&missing[..2])
-            .join(&missing[2..]);
-        assert!(!loose.exists());
-        let pack_dir = repo.path.join(".git/objects/pack");
-        assert!(std::fs::read_dir(pack_dir).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn observation_reads_push_destination_and_distinguishes_absence_from_failure() {
-        let repo = TempRepo::new();
-        repo.commit_file("file", "one", "one");
-        let tmp = TempDir::new("gm98-observe");
-        let bare = tmp.0.join("remote.git");
-        repo.git(&["clone", "--quiet", "--bare", ".", bare.to_str().unwrap()]);
-        repo.git(&["remote", "add", "origin", "missing-fetch-repository"]);
-        repo.git(&["config", "remote.origin.pushurl", bare.to_str().unwrap()]);
-        let target = repo.text(&["symbolic-ref", "HEAD"]);
-        let target = target.trim();
-        let preview = local_preview(&repo.path, "origin", target).unwrap();
-        let mutation = Mutex::new(());
-        let cancel = AtomicBool::new(false);
-        let context = Context {
-            git: crate::git_command,
-            mutation: &mutation,
-            cancel: &cancel,
-            stall: Duration::from_secs(10),
-        };
-        let run = |destination: &str| {
-            observe(
-                &repo.path,
-                "origin",
-                destination,
-                &preview.branches_token,
-                &preview.remotes_token,
-                "test",
-                &context,
-            )
-        };
-        assert_eq!(
-            run(target).unwrap().observed_id.as_deref(),
-            Some(preview.source_id.as_str())
-        );
-        assert_eq!(run("refs/heads/absent").unwrap().observed_id, None);
-        repo.git(&["config", "remote.origin.pushurl", "missing-push-repository"]);
-        assert!(run(target).is_err());
-        let failed = local_preview(&repo.path, "origin", target).unwrap();
-        assert!(
-            observe(
-                &repo.path,
-                "origin",
-                target,
-                &failed.branches_token,
-                &failed.remotes_token,
-                "test",
-                &context
-            )
-            .is_err()
-        );
-    }
-}
+#[path = "push_tests.rs"]
+mod tests;
