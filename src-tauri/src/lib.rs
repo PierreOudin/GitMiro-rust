@@ -2683,6 +2683,35 @@ async fn push_local_preview(
     .await
 }
 
+/// Explicitly checks one push destination without changing remote or local refs.
+#[tauri::command]
+async fn push_observe_remote(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    remote: String,
+    destination: String,
+    branches_token: String,
+    remotes_token: String,
+    operation_id: String,
+) -> Result<push::RemoteObservation, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let running = state.0.fetches.start(&operation_id)?;
+        let root = state.open_root(&path)?;
+        push::observe(
+            Path::new(&root),
+            &remote,
+            &destination,
+            &branches_token,
+            &remotes_token,
+            &operation_id,
+            &sync_context(&state, &running),
+        )
+    })
+    .await
+    .map_err(|error| format!("Could not verify push destination: {error}"))?
+}
+
 /// Pulls the current branch `refname` (still at `expected_id`) fast-forward only, after fetching its upstream's remote
 /// (GM-97). `upstream_id` is the upstream id the dialog showed: when the fetch brings another one, nothing is merged
 /// and the report (`needs_confirmation`) is the new preview for `confirm_pull`. `operation_id` tags the
@@ -2885,6 +2914,7 @@ pub fn run() {
             cancel_fetch,
             pull_preview,
             push_local_preview,
+            push_observe_remote,
             pull_branch,
             confirm_pull,
             load_settings,
