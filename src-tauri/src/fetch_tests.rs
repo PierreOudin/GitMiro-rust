@@ -72,7 +72,17 @@ impl Upstream {
     fn advance(&self, branch: &str, forced: bool) -> String {
         let parent = self.id(branch);
         let tree = format!("{branch}^{{tree}}");
-        let mut args = vec!["commit-tree", "-m", "next", &tree];
+        // A bare repository has no identity of its own on a machine without a global one.
+        let mut args = vec![
+            "-c",
+            "user.name=GitMiro Test",
+            "-c",
+            "user.email=gitmiro-test@example.invalid",
+            "commit-tree",
+            "-m",
+            "next",
+            &tree,
+        ];
         if !forced {
             args.extend(["-p", &parent]);
         }
