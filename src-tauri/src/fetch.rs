@@ -404,8 +404,7 @@ fn fetch_one(
     command
         .arg("-C")
         .arg(root)
-        // Bundle URIs a server advertises are downloaded from other addresses (Git 2.42+; ignored before).
-        .args(["-c", "transfer.bundleURI=false", "fetch"])
+        .arg("fetch")
         .args([
             "--atomic",
             "--refmap=",
