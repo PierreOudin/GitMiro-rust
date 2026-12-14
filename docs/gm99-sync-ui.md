@@ -46,9 +46,9 @@ Kotlin lançait pull merge/rebase et pouvait auto-stash; l'interface Rust expose
 - `npm run build`: réussi.
 - `cargo fmt --check`: réussi. `cargo clippy --all-targets -- -D warnings`: réussi. `cargo test`: 294 passés, 0 échec, 1 ignoré (Windows).
 - `git diff --check` et `node --check docs/gm99/e2e-sync.mjs`: réussis.
-- Windows Release, deux clones isolés et un dépôt bare local: `node docs/gm99/e2e-sync.mjs src-tauri/target/release/gitmiro.exe docs/gm99/shots`, 14/14 contrôles passés. Le scénario vérifie les effets réels du fast-forward et des deux pushes sur les OID locaux/distants, le refus d'une lease périmée sans retry puis un force-with-lease après nouvelle confirmation.
+- Windows Release, deux clones indépendants, un dépôt bare temporaire servi par `git-http-backend` sur HTTP loopback: `node docs/gm99/e2e-sync.mjs src-tauri/target/release/gitmiro.exe docs/gm99/shots`, 14/14 contrôles passés. Le scénario vérifie les effets réels du fast-forward et des deux pushes sur les OID locaux/distants, le refus d'une lease périmée sans retry puis un force-with-lease après nouvelle confirmation.
 - Captures enregistrées: [Pull preview](gm99/shots/pull-preview.png), [Pull reconfirmation](gm99/shots/pull-reconfirmation.png), [Push preview](gm99/shots/push-preview.png), [Push observation](gm99/shots/push-observation.png), [Force confirmation](gm99/shots/force-confirmation.png), [Lease périmée](gm99/shots/force-lease-stale.png), [Force-with-lease réussi](gm99/shots/force-lease-success.png), [Thème clair](gm99/shots/sync-light.png), [Thème sombre](gm99/shots/sync-dark.png).
 
 ## Limites restantes avant GM-100
 
-Le scénario ciblé GM-99 couvre les gestes principaux sur une app Release, deux clones et un bare. L'E2E global de la Story, tests de plateforme Unix, revues uniques Code/Ponytail et CI de PR non-draft appartiennent à GM-100 et ne sont pas démarrés ici. Les tests fonctionnels n'ont pas utilisé le réseau public ni un dépôt utilisateur. La PR #13 reste draft.
+Le scénario ciblé GM-99 couvre les gestes principaux sur une app Release, deux clones et un bare sur HTTP loopback. L'E2E global de la Story, tests de plateforme Unix, revues uniques Code/Ponytail et CI de PR non-draft appartiennent à GM-100 et ne sont pas démarrés ici. Les tests fonctionnels n'ont pas utilisé le réseau public ni un dépôt utilisateur. La PR #13 reste draft.
