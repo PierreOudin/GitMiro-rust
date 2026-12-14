@@ -4702,8 +4702,12 @@ mod clone_tests {
 
         assert!(error.starts_with("Authentication failed"), "{error}");
         assert!(!error.contains("leaky-token"), "{error}");
-        // Git's own message names the URL with its user name: it reached the page redacted.
-        assert!(error.contains("http://***@127.0.0.1"), "{error}");
+        // Git can omit the userinfo itself. If it includes it, the app must redact it.
+        assert!(
+            error.contains(&format!("http://127.0.0.1:{port}"))
+                || error.contains(&format!("http://***@127.0.0.1:{port}")),
+            "{error}"
+        );
         assert!(!destination.exists());
     }
 
