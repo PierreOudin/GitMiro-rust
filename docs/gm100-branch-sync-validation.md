@@ -48,7 +48,7 @@ Git 2.51.0 reconnaît le commit via `git verify-commit --raw` avec statut 0 et `
 - Windows Release E2E: [driver GM-100](gm100/e2e-global.mjs), [journal](gm100/e2e-result.txt), captures dans `gm100/shots/`. Driver GM-99 réutilisé : 14/14. Couverture GM-100 additionnelle : 15/15, dont signature reconnue et policy, exactitude d’OID, D4 sans fetch supplémentaire, publication avec et sans upstream. Deux clones, bare et transport HTTP loopback contrôlé. Aucune opération sur réseau public.
 - WSL Ubuntu : Git `2.43.0`, Rust `1.100.1`; sur archive propre du SHA `8c2e813e`, `cargo fmt --check`, Clippy offline strict et tests Rust (296 réussis, 0 échec, 1 ignoré) passent. `node`/`npm` absents dans la distribution WSL; les deux contrôles frontend requis y sont bloqués. Voir `gm100/wsl/env.txt` et `gm100/wsl/`.
 - Docker Debian, image locale `rust:1.94-bookworm` préservée; Git effectivement appelé `2.39.5` pour 19,406 appels; Rust `1.94.1`. Suite Rust complète : 296 réussis, 0 échec, 1 ignoré. Probes GM-96, GM-97, GM-98 A/B et double rewrite réussies. Le test clone 401 est inclus dans la suite complète et passe. Journaux reproductibles sous `gm100/debian/`. Docker Desktop arrêté après le contrôle.
-- `git diff --check 92a1dbe8..HEAD` passe avant publication; le contrôle sera relancé après le commit documentaire.
+- `git diff --check 92a1dbe8..HEAD` a été exécuté après les commits de code, d’E2E et du rapport final; il passe sur le HEAD publié.
 - Pas de validation macOS, SSH réel vers un hébergeur, ni dépôt/serveur hébergé réel.
 
 ## Sécurité et limites de confiance du transport
