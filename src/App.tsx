@@ -24,6 +24,7 @@ import {
   trackingName,
 } from "./branches";
 import { type RemotePrompt, FETCH_RUNNING, FetchDialog, FetchPanel, RemoteDetails, RemoteDialog } from "./RemoteActions";
+import { SyncActions } from "./SyncActions";
 import {
   type FetchPrompt,
   type FetchRun,
@@ -389,6 +390,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const [remotePrompt, setRemotePrompt] = useState<RemotePrompt | null>(null);
   const [fetchPrompt, setFetchPrompt] = useState<FetchPrompt | null>(null);
   const [fetchRun, setFetchRun] = useState<FetchRun | null>(null);
+  const [syncNetworkBusy, setSyncNetworkBusy] = useState(false);
   const remoteOpenerRef = useRef<HTMLElement | null>(null);
   const fetchOpenerRef = useRef<HTMLElement | null>(null);
   const fetchingRef = useRef(false);
@@ -907,7 +909,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   // followed and cancelled from any view; afterwards remotes, branches and history are read again, whatever the end.
   async function startFetch() {
     const prompt = fetchPrompt;
-    if (!repository || !prompt?.snapshot || fetchingRef.current) return;
+    if (!repository || !prompt?.snapshot || fetchingRef.current || changingStatusRef.current || committingRef.current) return;
     const path = repository.path;
     const run: FetchRun = {
       operationId: newOperationId(),
@@ -990,7 +992,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     ...(branches?.local ?? []).map((branch) => [`local:${branch.name}`, branch] as const),
     ...(branches?.remote ?? []).map((branch) => [`remote:${branch.name}`, branch] as const),
   ]), [branches]);
-  const branchBusy = opening || changingStatus || committing;
+  const branchBusy = opening || changingStatus || committing || syncNetworkBusy;
 
   // Remote-tracking branches go under the remote whose refs Rust listed them in; the others (no remote listed yet,
   // leftovers of a removed remote) are shown after them.
@@ -1437,6 +1439,26 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                   </button>
                 )}
               </section>
+              <SyncActions
+                path={repository.path}
+                branches={branches}
+                remotes={remotes}
+                networkBusy={fetching || syncNetworkBusy}
+                locked={opening || changingStatus || committing}
+                onNetwork={(busy) => {
+                  setSyncNetworkBusy(busy);
+                  changingStatusRef.current = busy;
+                  setChangingStatus(busy);
+                }}
+                onFinished={(path, message) => {
+                  setActivity(message);
+                  pendingFetchRefreshRef.current = path;
+                  if (!changingStatusRef.current && !committingRef.current && !openingRef.current) {
+                    pendingFetchRefreshRef.current = null;
+                    refreshAfterFetch(path);
+                  }
+                }}
+              />
               {REFERENCE_GROUPS.map(({ kind, label }) => kind === "remote" ? (
                 <section className="reference-group remotes-group" aria-label={label} key={kind}>
                   <h2>{label}</h2>
@@ -1971,7 +1993,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       {fetchPrompt && (
         <FetchDialog
           prompt={fetchPrompt}
-          busy={fetching}
+          busy={fetching || syncNetworkBusy}
           onPrune={(prune) => setFetchPrompt({ ...fetchPrompt, prune })}
           onCancel={() => closeDialog(setFetchPrompt, fetchOpenerRef)}
           onConfirm={() => void startFetch()}

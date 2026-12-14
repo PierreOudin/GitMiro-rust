@@ -79,3 +79,7 @@ merges or docs-only changes), to save GitHub Actions minutes: open the PR as a d
 Windows job runs the frontend tests, `cargo fmt`, `clippy`, `cargo test` and builds the MSI/NSIS installers. Linux and
 macOS jobs build their packages; they do not run the tests, so run
 `npm test` and `cargo clippy`/`cargo test` locally on macOS. There is no release workflow yet: do not publish releases.
+
+## Continuous execution
+
+- For an explicitly scoped task, carry out its authorized steps through implementation, relevant checks, documentation and delivery; do not stop at analysis or a partial change. Record real progress, blockers and evidence as work proceeds. Ask only for a genuine blocker, a major out-of-scope decision or an irreversible action that lacks authorization.

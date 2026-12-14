@@ -1285,6 +1285,28 @@
   margin-bottom: 8px;
 }
 
+/* GM-99: sync stays in the existing reference sidebar and uses the existing dialog language. */
+.sync-group > dl,
+.sync-dialog dl {
+  display: grid;
+  grid-template-columns: minmax(7rem, 0.7fr) minmax(0, 1.3fr);
+  gap: 0.35rem 0.7rem;
+  margin: 0.8rem 0;
+}
+.sync-group dt,
+.sync-dialog dt { color: var(--muted); }
+.sync-group dd,
+.sync-dialog dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.sync-dialog { width: min(46rem, calc(100vw - 2rem)); max-height: min(90vh, 58rem); overflow: auto; }
+.sync-dialog form { min-width: 0; }
+.sync-dialog input:not([type="checkbox"]),
+.sync-dialog select { width: 100%; min-width: 0; margin: 0.25rem 0 0.8rem; }
+.sync-dialog ul { max-height: 12rem; overflow: auto; padding-left: 1.25rem; }
+.sync-dialog code,
+.sync-id { overflow-wrap: anywhere; }
+.sync-warning { color: var(--warning, var(--error)); }
+.sync-group kbd { font-size: 0.75em; }
+
 .remote-name {
   font-weight: 600;
 }
