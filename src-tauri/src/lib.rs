@@ -2108,9 +2108,7 @@ async fn open_repository(
             .mutation
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if state.0.fetches.push_running() {
-            return Err("A push is running: wait for it to finish or cancel it".to_owned());
-        }
+        no_repository_switch_running(&state)?;
         *state
             .0
             .pending_push
@@ -2655,6 +2653,17 @@ fn no_fetch_running(state: &AppState) -> Result<(), String> {
             "A fetch is running: wait for it to finish or cancel it. Nothing was changed"
                 .to_owned(),
         )
+    } else {
+        Ok(())
+    }
+}
+
+/// A pull or push remains bound to the repository that was open when it started.
+fn no_repository_switch_running(state: &AppState) -> Result<(), String> {
+    if state.0.fetches.push_running() {
+        Err("A push is running: wait for it to finish or cancel it".to_owned())
+    } else if state.0.fetches.pull_running() {
+        Err("A pull is running: wait for it to finish".to_owned())
     } else {
         Ok(())
     }
@@ -3977,7 +3986,8 @@ mod regression_tests {
     use super::{
         AppState, Collect, ConflictSide, StatusGroup, StatusKind, Stop, collect_output,
         commit_changes, commit_message_metadata, commit_page, file_diff, git_command, history_refs,
-        repository_root, repository_status, resolve_conflict_side, write_commit_message,
+        no_repository_switch_running, repository_root, repository_status, resolve_conflict_side,
+        write_commit_message,
     };
     use std::{
         fs,
@@ -4271,6 +4281,28 @@ mod regression_tests {
         assert!(state.open_root(opened_path).is_ok());
         assert!(state.open_root(other_path).is_err());
         assert!(state.open_root("Z:/does/not/exist").is_err());
+    }
+
+    #[test]
+    fn repository_cannot_switch_while_pull_or_push_runs() {
+        let state = AppState::default();
+        let pull = state.0.fetches.start_pull("pull-op").unwrap();
+        assert!(
+            no_repository_switch_running(&state)
+                .unwrap_err()
+                .contains("pull is running")
+        );
+        drop(pull);
+        assert!(no_repository_switch_running(&state).is_ok());
+
+        let push = state.0.fetches.start_push("push-op").unwrap();
+        assert!(
+            no_repository_switch_running(&state)
+                .unwrap_err()
+                .contains("push is running")
+        );
+        drop(push);
+        assert!(no_repository_switch_running(&state).is_ok());
     }
 
     #[test]
