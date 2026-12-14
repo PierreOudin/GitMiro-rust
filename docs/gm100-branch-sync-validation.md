@@ -57,7 +57,7 @@ La configuration effective de push et la destination sont capturées puis réuti
 
 ## Code Review globale — une seule
 
-Périmètre unique : `92a1dbe8..8c2e813e` (code backend/frontend, tests et configuration livrés pour US5.5 avant les seuls ajouts documentaires/evidence finaux). SHA examiné : `8c2e813ee0d2a69631c5102740d3e31ac92bf8e1`.
+Périmètre unique : `92a1dbe8..3e15319d` (code backend/frontend, tests, drivers E2E, scripts et configuration de US5.5). SHA examiné : `3e15319d9a1a826d9c41f2b0998118ac73735328`.
 
 Finding significatif corrigé : `open_repository` empêchait de changer de dépôt pendant un push, mais pas pendant un pull. Cela pouvait laisser une intégration confirmée se terminer sur un dépôt devenu hors contexte UI. Correction : partager `no_repository_switch_running()` entre pull/push et refuser le changement de dépôt tant que le slot est tenu. Régression `repository_cannot_switch_while_pull_or_push_runs` vérifie refus pendant chaque opération et autorisation après libération. Commit `8c2e813ee0d2a69631c5102740d3e31ac92bf8e1`; test ciblé, Clippy strict et suite Rust Windows repassés. Un défaut mineur de confidentialité du driver (impression d’un chemin temporaire Windows) a aussi été corrigé : les journaux ne révèlent plus le nom de profil.
 
@@ -65,7 +65,7 @@ Aucun autre finding bloquant/significatif observé lors de cette revue unique. L
 
 ## Ponytail Review globale — une seule
 
-Revue unique des frontières de `pull.rs`, `push.rs`, `push_execute.rs`, `push_transport.rs`, des DTO/IPC, `SyncActions.tsx`, des tests et drivers. Aucune simplification produit à faible risque ne justifie de fusionner les modules : snapshots, observation transport et exécution ont des frontières distinctes nécessaires aux confirmations et à l’isolement. Les couches de sûreté (destination figée, ascendance réelle, leases, sérialisation des mutations et masquage) sont conservées.
+Revue unique sur le même SHA `3e15319d9a1a826d9c41f2b0998118ac73735328`, des frontières de `pull.rs`, `push.rs`, `push_execute.rs`, `push_transport.rs`, des DTO/IPC, `SyncActions.tsx`, des tests et drivers. Aucune simplification produit à faible risque ne justifie de fusionner les modules : snapshots, observation transport et exécution ont des frontières distinctes nécessaires aux confirmations et à l’isolement. Les couches de sûreté (destination figée, ascendance réelle, leases, sérialisation des mutations et masquage) sont conservées.
 
 Simplifications retenues : GM-100 réutilise le driver GM-99 fiable pour ses 14 scénarios UI au lieu de les copier; les scénarios additionnels restent dans un driver dédié; les logs utilisent des chemins génériques; captures écrites vers un répertoire fourni et fixtures supprimées à la fin. Refus/report : refactorisation des modules backend, refonte des événements de progression ou rationalisation des contrôles imbriqués reportées car non nécessaires à l’acceptation et à risque de régression.
 
@@ -75,4 +75,4 @@ Simplifications retenues : GM-100 réutilise le driver GM-99 fiable pour ses 14 
 - GM-99 : Done / Quality Gate Passed. GM-100 : In Progress / Quality Gate Not Started. GM-84 : In Progress / Quality Gate Not Started.
 - Compteurs Notion : Code Review 1; Ponytail Review 1. Rapport final, SHA et preuves à joindre à GM-100 et GM-84 après publication.
 - La validation WSL frontend reste le seul blocage local déclaré; le seuil requis pour In Review n’est donc pas atteint.
-- SHA du commit documentaire et **SHA proposé à la CI finale** : consigner le `HEAD` publié après le commit de ce document. La CI finale n’est pas déclenchée. La prochaine validation humaine porte uniquement sur son autorisation.
+- Dernier SHA de code validé : `8c2e813ee0d2a69631c5102740d3e31ac92bf8e1`. **SHA proposé à la CI finale** : HEAD de la PR après publication du commit documentaire qui termine ce rapport; sa valeur exacte est consignée dans Notion, la description de la PR et le bilan de livraison. La CI finale n’est pas déclenchée. La prochaine validation humaine porte uniquement sur son autorisation.
