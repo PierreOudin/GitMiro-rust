@@ -27,13 +27,20 @@ exact, la destination masquée, l’état distant attendu et, en cas d’incerti
 une catégorie et un jeton de vérification. Les sorties brutes Git, SSH,
 HTTP et des hooks restent dans le backend.
 
+Le rapport décrit le résultat de l’opération et les mises à jour locales
+confirmées. GM-99 peut rafraîchir l’état local avec les lectures existantes
+après `finished`. En présence de `remote_unknown`, la relecture distante
+reste une action explicite qui conserve le contexte du push d’origine.
+
 `push-progress` indique `preparing`, `transferring`,
 `updating_local_state` ou `finished`, l’identifiant d’opération et
 `cancellable`. Le créneau réseau empêche un fetch, un pull ou un autre push
 concurrent. L’application bloque les mutations de l’index, des branches et
 des remotes et le changement de dépôt jusqu’au résultat du push. La phase
 réseau libère le verrou de mutation pour laisser les lectures et
-l’annulation disponibles.
+l’annulation disponibles. L’attente d’une confirmation ne prend aucun
+verrou. Le créneau réseau est libéré à la fin de chaque invocation,
+y compris après un refus, une annulation ou une erreur.
 
 ## Écriture distante
 
@@ -76,7 +83,12 @@ comparaison de son ancien OID, si son mapping est sûr et si le fetch possède
 une seule URL effective, identique à celle du push. Des URL distinctes
 peuvent représenter des dépôts différents, même lorsque leurs branches
 portent les mêmes noms. Le rapport indique alors le report du suivi et de
-l’upstream demandé. Le backend revalide la branche et le mapping avant de
+l’upstream demandé. Tous les DTO qui reprennent la cible exposent
+`upstream_unavailable_reason: "fetch_destination_not_shared"` et
+`proposed_tracking_ref: null` lorsque le fetch ne possède pas une seule URL
+effective identique à celle du push. GM-99 peut désactiver l’option en amont
+et en afficher la raison. Si l’option est quand même demandée, le push peut
+réussir et la partie locale rapporte `skipped`. Le backend revalide la branche et le mapping avant de
 configurer l’upstream opt-in. Une ref de suivi ou un upstream local non
 confirmé ne change jamais le résultat distant.
 
@@ -97,3 +109,25 @@ Un programme externe peut modifier le dépôt réel pendant le push. Le
 refspec continue d’utiliser l’OID confirmé, et l’étape locale est omise si
 le backend constate un changement du snapshot. La mise à jour locale et la
 réception serveur sont deux opérations distinctes.
+
+## Matrice d’acceptation GM-98
+
+| Critère | Preuve |
+| --- | --- |
+| Aperçu local, ref exacte et jetons liés au dépôt | `observation_and_confirmation_bind_full_snapshot_and_exact_remote_ref` vérifie la séparation aperçu/observation, la ref exacte, les OID, le mode de confirmation et l’invalidation après changement de dépôt, de branche ou de destination. |
+| URL effective figée pour la lecture et l’écriture | Les sondes [double réécriture](gm98/probe-double-rewrite.sh) et [A/B](gm98/probe-frozen-push.sh) isolent la réécriture. `frozen_transport_ignores_temporary_rewrites_additional_urls_and_includes` couvre la surcharge et la restauration de la configuration, les scopes et les URL multiples. A et B ont le même OID au départ. |
+| Hooks dans le dépôt réel, transport figé | `confirmed_push_runs_hook_in_live_worktree_and_sends_only_confirmed_ref` vérifie le contexte, les arguments et stdin du hook. `confirmed_push_stays_pinned_if_hook_changes_destination_and_branch` fait changer la configuration et HEAD par ce hook. A reçoit l’OID confirmé, B reste à l’ancien OID et les mises à jour locales sont omises. |
+| Credentials, redirections, signatures et données IPC | Les tests `credential_helper_is_frozen_and_its_stderr_stays_private`, `push_observation_never_follows_http_redirects_and_omits_raw_errors`, `preview_refuses_mirror_custom_vcs_and_unsupported_signing` et le transfert HTTP interrompu couvrent le rejeu des credentials, les refus et les secrets synthétiques masqués dans les DTO et événements. |
+| Push normal avec preuve réelle | Les tests du graphe couvrent divergence, objets manquants, shallow, replace refs, grafts et promisor. `normal_push_refuses_unborn_detached_and_missing_remote_history` vérifie aussi le refus de préparation face à un OID réellement annoncé mais absent des objets locaux. La fixture fast-forward vérifie les OID dans stdin du hook et l’absence d’autres écritures. |
+| Publication avec lease vide et concurrence | `publication_uses_empty_lease_and_sets_upstream_only_on_request` fait créer la branche par un second clone entre observation et écriture, avec un OID identique puis différent. Les deux leases échouent. La publication sans upstream et le mapping personnalisé sont vérifiés séparément dans la fixture. |
+| Réécriture explicite | `force_confirmation_requires_exact_name_and_normal_refuses_divergence` couvre la liste des commits perdus et la saisie exacte. `force_with_lease_requires_exact_confirmation_and_refuses_a_moved_ref` couvre le déplacement par un second clone, le fetch intermédiaire, la suppression distante et la réécriture acceptée avec la bonne lease. La commande construit un seul refspec `OID:ref`, sans `+`. |
+| Intégrité et réglages incompatibles | La fixture fast-forward configure tags, push options, refspecs, choix par défaut, service receive-pack et récursion des sous-modules. Elle vérifie les refs locales et distantes, le contenu modifié du worktree, l’index et la configuration. Les options fixes et l’allow-list bornent la commande à la ref confirmée. |
+| Suivi et upstream opt-in | Les fixtures vérifient le mapping personnalisé, la conservation de l’upstream et du suivi quand les URL divergent, le refus par un hook de suivi et l’erreur upstream due à un verrou config après réussite distante. Le test d’annulation demande explicitement un upstream et vérifie qu’il reste absent. |
+| Créneau réseau, annulation et relecture | `push_slot_excludes_sync_and_index_writers_until_drop` teste les exclusions dans les deux sens. La fixture d’annulation couvre avant lancement, le hook client, `pre-receive`, puis `post-receive` après mise à jour. La fixture HTTP annule après le début du POST. Une relecture indisponible reste inconnue, puis la relecture disponible cible A malgré le changement de config et ne relance aucune écriture. |
+
+Les limites de confiance ci-dessus s’appliquent aux tests A/B. Un hook,
+un credential helper ou un programme SSH de confiance peut agir de son
+propre chef dans le dépôt réel. Un même hôte peut router les services Git
+vers des dépôts différents. Les tests démontrent l’isolement de la
+configuration du processus de transport et la conservation du refspec
+confirmé, dans cette frontière.

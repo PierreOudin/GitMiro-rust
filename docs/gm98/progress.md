@@ -1,9 +1,10 @@
 # GM-98 · Destination, confirmation et exécution
 
-GM-98 reste **In Progress / Quality Gate Not Started**. Branche
-`feat/GM-84-branch-sync`. La [PR #13](https://github.com/PierreOudin/GitMiro-rust/pull/13)
-est en draft, avec `main` (`92a1dbe8`) pour base et `4fb662ec` côté distant.
-Le travail de cette session reste local.
+La branche `feat/GM-84-branch-sync` cible `main` (`92a1dbe8`) dans la
+[PR #13](https://github.com/PierreOudin/GitMiro-rust/pull/13) en draft.
+Au début de la stabilisation, le HEAD local et le HEAD GitHub étaient déjà
+au même SHA `c8e6582806fd01868ad1d3abeed62e156e1f7b6f` (push précédent).
+Le Quality Gate reste **Not Started** jusqu’à la validation du propriétaire.
 
 Le [contrat du push backend](../gm98-push-backend.md) couvre maintenant le
 push normal, la publication, le force-with-lease, les hooks, l’upstream opt-in,
@@ -162,7 +163,55 @@ Commit d’implémentation `2a7f4a35f7c1c56078f45847b377fcdc4ec48d72`.
   le marqueur de masquage. L’échec a été reproduit avec le même Git sur le
   commit de référence `6f1f741a`, avant l’exécution GM-98.
 
-## Reprise
+## Stabilisation
+
+Le commit `d734c4244058e76f08f3bad66b9ea92fcfb5689b` corrige l’attente du
+test clone 401. Le commit `1170ec9023b9ae85e09bf5fde855d4624f1e82c8`
+ajoute la raison IPC `fetch_destination_not_shared` et étend les preuves
+des trois modes, du suivi opt-in et de l’annulation sans modifier le moteur
+d’écriture. Le [contrat IPC et la matrice des critères](../gm98-push-backend.md)
+associent les garanties à leurs fixtures.
+
+### Diagnostic clone 401
+
+`clone_tests::reports_a_refused_authentication_without_leaking_the_url_user_info`
+exigeait le marqueur `http://***@127.0.0.1` dans le message assaini.
+Le serveur loopback renvoie un 401 avec un challenge Basic. Le diagnostic
+Git brut a été reproduit avec le même exécutable et les mêmes helpers Debian
+sur deux assemblages.
+
+| Environnement | Diagnostic Git brut avec userinfo synthétique | Test d’origine |
+| --- | --- | --- |
+| Docker Debian 12, image `rust:1.94-bookworm`, Git `1:2.39.5-0+deb12u3`, libcurl GnuTLS `7.88.1-10+deb12u14` | `could not read Password`. L’URL contient le userinfo. | Passe sur `92a1dbe8`, `6f1f741a`, `c8e65828`. |
+| Binaires Debian sous WSL Ubuntu, libcurl GnuTLS `8.5.0-2ubuntu10.16` | `could not read Username`. Git a déjà omis le userinfo. | Échoue sur `92a1dbe8`, ainsi que `6f1f741a` et `c8e65828` dans le contrôle précédent. |
+
+Les assemblages diffèrent sur les bibliothèques liées et le résultat observé.
+La suite Docker native a servi de référence de livraison. Le test accepte
+maintenant l’hôte et le port exacts avec ou sans le marqueur, exige toujours
+la classification « Authentication failed » et l’absence du secret, et
+vérifie la suppression du clone partiel. Le test unitaire du masque userinfo
+et le test de masquage des queries et fragments, y compris d’une URL
+réécrite, restent en place. Le comportement produit du clone est inchangé.
+Le test corrigé passe également avec les binaires Debian et les
+bibliothèques Ubuntu sur le SHA de livraison.
+
+### Validation de livraison
+
+SHA des sources vérifiées `1170ec9023b9ae85e09bf5fde855d4624f1e82c8`.
+
+| Environnement | Contrôles | Résultat |
+| --- | --- | --- |
+| Windows, Git `2.51.0.windows.1` | `cargo fmt --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`, `cargo test --locked --offline -- --test-threads=8` | Formatage et Clippy OK. 294 tests réussis, 0 échec, 1 ignoré. |
+| WSL Ubuntu, Git `2.43.0` | `cargo fmt --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`, `cargo test --locked --offline`, sur une archive du SHA | Formatage et Clippy OK. 295 tests réussis, 0 échec, 1 ignoré. |
+| Docker Debian 12, Git `2.39.5`, réseau déconnecté | `cargo test --locked --offline` et les deux sondes de destination, sur une archive du SHA | 295 tests réussis, 0 échec, 1 ignoré. Sondes réussies. Les 18 432 appels relevés par le wrapper Git pendant les tests indiquent tous `git version 2.39.5`. |
+
+Les 21 tests Rust de push ont réussi sur les trois environnements. Le test
+ignoré est la comparaison de référence JGit. Les fixtures de transport
+utilisent des dépôts éphémères ou loopback. La matrice et la frontière de
+confiance sont décrites dans le [contrat backend](../gm98-push-backend.md).
+`git diff --check` passe sur l’ensemble de la Story depuis `92a1dbe8`.
+
+### Reprise
 
 L’intégration GM-99 peut s’appuyer sur les commandes et phases décrites dans
 le [contrat IPC](../gm98-push-backend.md#contrat-ipc). La validation globale
