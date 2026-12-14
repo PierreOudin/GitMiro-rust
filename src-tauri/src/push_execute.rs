@@ -352,8 +352,10 @@ fn update_local(
     report: &mut PushReport,
 ) {
     let skipped = |message| LocalUpdate::Skipped { message };
-    let skip = if !intent.transport.shares_fetch_destination() && intent.tracking_ref.is_some() {
-        Some("The fetch and push destinations differ")
+    let skip = if !intent.transport.shares_fetch_destination()
+        && (intent.tracking_ref.is_some() || intent.request.set_upstream)
+    {
+        Some("The fetch destination is not the single confirmed push destination")
     } else if intent.tracking_ref.is_some() && before.is_none() {
         Some("The local tracking ref could not be read safely before push")
     } else if intent.tracking_ref.is_some() && intent.revalidate(root).is_err() {

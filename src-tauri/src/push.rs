@@ -81,6 +81,13 @@ pub(crate) struct Target {
     mode: Mode,
     set_upstream: bool,
     proposed_tracking_ref: Option<String>,
+    upstream_unavailable_reason: Option<UpstreamUnavailableReason>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum UpstreamUnavailableReason {
+    FetchDestinationNotShared,
 }
 
 #[derive(Serialize)]
@@ -250,27 +257,29 @@ impl Intent {
             remote: upstream_setting("remote"),
             merge: upstream_setting("merge"),
         };
+        let transport = Transport::capture(root, &repository.common_dir, &request.remote, &config)
+            .map_err(Issue::refused)?;
+        let shares_fetch_destination = transport.shares_fetch_destination();
+        let can_set_upstream = shares_fetch_destination && request.set_upstream;
         let tracking_ref = remotes::push_tracking_ref(
             config.entries(),
             &request.remote,
             &request.destination,
-            request.set_upstream,
+            can_set_upstream,
         )
         .map_err(Issue::refused)?;
         let tracking_ref = match tracking_ref {
             Some(tracking) if valid_ref(root, &tracking)? && !tracking.ends_with("/HEAD") => {
                 Some(tracking)
             }
-            _ if request.set_upstream => {
+            _ if can_set_upstream => {
                 return Err(Issue::refused(
                     "The proposed upstream tracking ref is invalid",
                 ));
             }
             _ => None,
         };
-        let proposed_tracking_ref = request.set_upstream.then(|| tracking_ref.clone()).flatten();
-        let transport = Transport::capture(root, &repository.common_dir, &request.remote, &config)
-            .map_err(Issue::refused)?;
+        let proposed_tracking_ref = can_set_upstream.then(|| tracking_ref.clone()).flatten();
         let target = Target {
             source_ref: refname,
             refspec: format!("{id}:{}", request.destination),
@@ -282,6 +291,8 @@ impl Intent {
             mode: request.mode,
             set_upstream: request.set_upstream,
             proposed_tracking_ref,
+            upstream_unavailable_reason: (!shares_fetch_destination)
+                .then_some(UpstreamUnavailableReason::FetchDestinationNotShared),
         };
         Ok(Self {
             repository,

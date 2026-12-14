@@ -1,8 +1,8 @@
 use super::*;
 use crate::{regression_tests::TempRepo, test_dirs::TempDir};
 use std::{
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     sync::{atomic::AtomicBool, mpsc},
     time::Duration,
 };
@@ -89,6 +89,16 @@ fn bare(repo: &TempRepo, tmp: &TempDir, name: &str) -> String {
     path.replace('\\', "/")
 }
 
+fn second_clone(repo: &TempRepo, temp: &TempDir, server: &str) -> String {
+    let path = temp.0.join("other");
+    let path = path.to_str().unwrap();
+    repo.git(&["clone", "--quiet", server, path]);
+    repo.git(&["-C", path, "config", "user.name", "Other"]);
+    repo.git(&["-C", path, "config", "user.email", "other@example.invalid"]);
+    repo.git(&["-C", path, "config", "commit.gpgsign", "false"]);
+    path.to_owned()
+}
+
 fn config(repo: &TempRepo, key: &str, value: &str) {
     repo.git(&["config", key, value]);
 }
@@ -130,16 +140,7 @@ fn one_http_response<T>(
             client
                 .set_read_timeout(Some(Duration::from_secs(15)))
                 .unwrap();
-            let mut request = String::new();
-            let mut reader = BufReader::new(&client);
-            reader.read_line(&mut request).unwrap();
-            let mut header = String::new();
-            loop {
-                header.clear();
-                if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
-                    break;
-                }
-            }
+            let request = read_http_headers(&mut BufReader::new(&client));
             client.write_all(response.as_bytes()).unwrap();
             request
         });
@@ -202,6 +203,35 @@ fn confirmed_push_runs_hook_in_live_worktree_and_sends_only_confirmed_ref() {
     let server = bare(&repo, &tmp, "server.git");
     repo.git(&["remote", "add", "origin", &server]);
     let base = repo.text(&["rev-parse", "HEAD"]);
+    let submodule = TempRepo::new();
+    submodule.commit_file("nested-file", "base", "base");
+    let submodule_server = bare(&submodule, &tmp, "submodule.git");
+    let submodule_base = submodule.text(&["rev-parse", "HEAD"]);
+    repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--quiet",
+        &submodule_server,
+        "nested",
+    ]);
+    repo.git(&[
+        "-C",
+        "nested",
+        "-c",
+        "user.name=Nested",
+        "-c",
+        "user.email=nested@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "Unpublished submodule commit",
+    ]);
+    repo.git(&["add", "nested"]);
     repo.commit_file("file", "next", "next");
     let next = repo.text(&["rev-parse", "HEAD"]);
     repo.git(&["tag", "-a", "do-not-send", "-m", "tag"]);
@@ -209,6 +239,29 @@ fn confirmed_push_runs_hook_in_live_worktree_and_sends_only_confirmed_ref() {
     config(&repo, "push.negotiate", "true");
     config(&repo, "push.pushOption", "unexpected");
     config(&repo, "push.autoSetupRemote", "true");
+    config(&repo, "push.default", "matching");
+    config(&repo, "push.recurseSubmodules", "on-demand");
+    config(&repo, "remote.origin.receivepack", "invalid-receive-pack");
+    config(&repo, "remote.origin.push", "+refs/heads/*:refs/heads/*");
+    repo.git(&["branch", "keep-local"]);
+    repo.git(&[
+        "--git-dir",
+        &server,
+        "update-ref",
+        "refs/heads/keep-remote",
+        &base,
+    ]);
+    repo.write("file", "stashed");
+    repo.git(&["stash", "push", "--quiet", "-m", "keep stash"]);
+    repo.write("file", "dirty");
+    let index = std::fs::read(repo.path.join(".git/index")).unwrap();
+    let local_refs = repo.text(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/heads",
+        "refs/tags",
+        "refs/stash",
+    ]);
     config(&repo, "core.hooksPath", "local hooks");
     config(&repo, "probe.readable", "from-live-config");
     hook(
@@ -223,6 +276,8 @@ printf '%s\n' "$2" > hook-url
 cat > hook-input
 "#,
     );
+    let config_bytes = std::fs::read(repo.path.join(".git/config")).unwrap();
+    let branch_reflog = std::fs::read(repo.path.join(".git/logs/refs/heads/main")).unwrap();
     let session = Session::default();
     let main = || request("refs/heads/main", Mode::Normal);
     let token = session.confirmation(&repo, main());
@@ -232,8 +287,45 @@ cat > hook-input
     assert!(result["upstream"].is_null());
     assert_eq!(repo.text(&["rev-parse", "refs/remotes/origin/main"]), next);
     assert_eq!(
-        repo.text(&["--git-dir", &server, "for-each-ref", "--format=%(refname)"]),
-        "refs/heads/main"
+        repo.text(&[
+            "--git-dir",
+            &server,
+            "for-each-ref",
+            "--format=%(refname) %(objectname)"
+        ]),
+        format!("refs/heads/keep-remote {base}\nrefs/heads/main {next}")
+    );
+    assert_eq!(
+        repo.text(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/tags",
+            "refs/stash"
+        ]),
+        local_refs
+    );
+    assert_eq!(std::fs::read(repo.path.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        std::fs::read(repo.path.join(".git/logs/refs/heads/main")).unwrap(),
+        branch_reflog
+    );
+    assert_eq!(
+        submodule.text(&[
+            "--git-dir",
+            &submodule_server,
+            "rev-parse",
+            "refs/heads/main"
+        ]),
+        submodule_base
+    );
+    assert_eq!(
+        std::fs::read(repo.path.join(".git/config")).unwrap(),
+        config_bytes
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path.join("file")).unwrap(),
+        "dirty"
     );
     assert!(
         !repo
@@ -271,6 +363,12 @@ fn publication_uses_empty_lease_and_sets_upstream_only_on_request() {
     let tmp = TempDir::new("gm98-publish-product");
     let server = bare(&repo, &tmp, "server.git");
     repo.git(&["remote", "add", "origin", &server]);
+    config(
+        &repo,
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/custom/*",
+    );
+    let other = second_clone(&repo, &tmp, &server);
     let source = repo.text(&["rev-parse", "HEAD"]);
     let mut request = request("refs/heads/topic", Mode::Normal);
     request.set_upstream = true;
@@ -278,11 +376,12 @@ fn publication_uses_empty_lease_and_sets_upstream_only_on_request() {
     let token = session.confirmation(&repo, request.clone());
     // This also exercises Git's equality-before-lease shortcut.
     repo.git(&[
-        "--git-dir",
-        &server,
-        "update-ref",
-        "refs/heads/topic",
-        &source,
+        "-C",
+        &other,
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/topic",
     ]);
     assert_eq!(
         session.push(&repo, &token, None).unwrap()["outcome"],
@@ -295,11 +394,46 @@ fn publication_uses_empty_lease_and_sets_upstream_only_on_request() {
             .success()
     );
     repo.git(&["--git-dir", &server, "update-ref", "-d", "refs/heads/topic"]);
+    let token = session.confirmation(&repo, request.clone());
+    repo.git(&[
+        "-C",
+        &other,
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "other source",
+    ]);
+    let other_oid = repo.text(&["-C", &other, "rev-parse", "HEAD"]);
+    repo.git(&[
+        "-C",
+        &other,
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/topic",
+    ]);
+    assert_eq!(
+        session.push(&repo, &token, None).unwrap()["outcome"],
+        "lease_stale"
+    );
+    assert_eq!(
+        repo.text(&["--git-dir", &server, "rev-parse", "refs/heads/topic"]),
+        other_oid
+    );
+    repo.git(&["--git-dir", &server, "update-ref", "-d", "refs/heads/topic"]);
+    let mut without_upstream = request.clone();
+    without_upstream.set_upstream = false;
+    without_upstream.destination = "refs/heads/no-upstream".to_owned();
+    let token = session.confirmation(&repo, without_upstream);
+    let result = session.push(&repo, &token, None).unwrap();
+    assert_eq!(result["outcome"], "published");
+    assert!(result["upstream"].is_null());
     let token = session.confirmation(&repo, request);
     let result = session.push(&repo, &token, None).unwrap();
     assert_eq!(result["outcome"], "published", "{result}");
     assert_eq!(
-        result["upstream"]["refname"], "refs/remotes/origin/topic",
+        result["upstream"]["refname"], "refs/remotes/origin/custom/topic",
         "{result}"
     );
     assert_eq!(
@@ -365,26 +499,45 @@ fn distinct_fetch_url_does_not_get_a_tracking_ref_from_the_push_destination() {
     let a = bare(&repo, &tmp, "A.git");
     let b = bare(&repo, &tmp, "B.git");
     repo.git(&["remote", "add", "origin", &b]);
+    repo.git(&["fetch", "--quiet", "origin"]);
+    repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+    let before = repo.text(&["show-ref", "--verify", "refs/remotes/origin/main"]);
     config(&repo, "remote.origin.pushurl", &a);
     let session = Session::default();
     let mut request = request("refs/heads/published", Mode::Normal);
     request.set_upstream = true;
+    let preview = serde_json::to_value(session.preview(&repo, request.clone()).unwrap()).unwrap();
+    assert_eq!(
+        preview["upstream_unavailable_reason"],
+        "fetch_destination_not_shared"
+    );
+    assert!(preview["proposed_tracking_ref"].is_null());
     let token = session.confirmation(&repo, request);
     let result = session.push(&repo, &token, None).unwrap();
     assert_eq!(result["outcome"], "published", "{result}");
     assert_eq!(result["tracking"]["state"], "skipped");
     assert_eq!(result["upstream"]["state"], "skipped");
+    assert_eq!(
+        result["upstream_unavailable_reason"],
+        "fetch_destination_not_shared"
+    );
     assert!(
         !repo
             .run(&["show-ref", "--verify", "refs/remotes/origin/published"])
             .status
             .success()
     );
-    assert!(
-        !repo
-            .run(&["config", "--get", "branch.main.remote"])
-            .status
-            .success()
+    assert_eq!(
+        repo.text(&["config", "--get", "branch.main.remote"]),
+        "origin"
+    );
+    assert_eq!(
+        repo.text(&["config", "--get", "branch.main.merge"]),
+        "refs/heads/main"
+    );
+    assert_eq!(
+        repo.text(&["show-ref", "--verify", "refs/remotes/origin/main"]),
+        before
     );
     assert!(
         repo.run(&[
@@ -426,7 +579,7 @@ fn tracking_hook_refusal_preserves_push_success_and_skips_upstream() {
     let session = Session::default();
     let mut request = request("refs/heads/topic", Mode::Normal);
     request.set_upstream = true;
-    let token = session.confirmation(&repo, request);
+    let token = session.confirmation(&repo, request.clone());
     let result = session.push(&repo, &token, None).unwrap();
     assert_eq!(result["outcome"], "published", "{result}");
     assert_eq!(result["tracking"]["state"], "unconfirmed");
@@ -441,6 +594,25 @@ fn tracking_hook_refusal_preserves_push_success_and_skips_upstream() {
             .status
             .success()
     );
+
+    std::fs::remove_file(repo.path.join(".git/hooks/reference-transaction")).unwrap();
+    hook(
+        &repo.path.join(".git/hooks/pre-push"),
+        "#!/bin/sh\n: > .git/config.lock\n",
+    );
+    request.destination = "refs/heads/topic-lock".to_owned();
+    let token = session.confirmation(&repo, request);
+    let result = session.push(&repo, &token, None).unwrap();
+    assert_eq!(result["outcome"], "published");
+    assert_eq!(result["tracking"]["state"], "updated");
+    assert_eq!(result["upstream"]["state"], "unconfirmed");
+    assert!(
+        !repo
+            .run(&["config", "--get", "branch.main.remote"])
+            .status
+            .success()
+    );
+    std::fs::remove_file(repo.path.join(".git/config.lock")).unwrap();
 }
 
 #[test]
@@ -454,7 +626,13 @@ fn push_slot_excludes_sync_and_index_writers_until_drop() {
     assert!(running.cancel.load(Ordering::Relaxed));
     drop(running);
     assert!(crate::no_pull_running(&state).is_ok());
-    assert!(state.0.fetches.start("fetch-test").is_ok());
+    let fetch = state.0.fetches.start("fetch-test").unwrap();
+    assert!(state.0.fetches.start_push("push-test").is_err());
+    drop(fetch);
+    let pull = state.0.fetches.start_pull("pull-test").unwrap();
+    assert!(state.0.fetches.start_push("push-test").is_err());
+    drop(pull);
+    assert!(state.0.fetches.start_push("push-test").is_ok());
 }
 
 #[test]
@@ -465,6 +643,7 @@ fn force_with_lease_requires_exact_confirmation_and_refuses_a_moved_ref() {
     repo.commit_file("file", "to replace", "old");
     let tmp = TempDir::new("gm98-force-product");
     let server = bare(&repo, &tmp, "server.git");
+    let other = second_clone(&repo, &tmp, &server);
     repo.git(&["reset", "--hard", &base]);
     repo.commit_file("file", "different", "new");
     let next = repo.text(&["rev-parse", "HEAD"]);
@@ -476,15 +655,53 @@ fn force_with_lease_requires_exact_confirmation_and_refuses_a_moved_ref() {
         session.push(&repo, &token, Some("Main")),
         Err(Issue::ConfirmationMismatch)
     ));
-    repo.git(&["--git-dir", &server, "update-ref", "refs/heads/main", &base]);
+    repo.git(&[
+        "-C",
+        &other,
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "remote change",
+    ]);
+    repo.git(&[
+        "-C",
+        &other,
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/main",
+    ]);
+    let moved = repo.text(&["-C", &other, "rev-parse", "HEAD"]);
+    repo.git(&["fetch", "--quiet", "origin"]);
+    assert_eq!(repo.text(&["rev-parse", "refs/remotes/origin/main"]), moved);
     assert_eq!(
         session.push(&repo, &token, Some("main")).unwrap()["outcome"],
         "lease_stale"
     );
     assert_eq!(
         repo.text(&["--git-dir", &server, "rev-parse", "refs/heads/main"]),
-        base
+        moved
     );
+    let token = session.confirmation(&repo, force());
+    repo.git(&["--git-dir", &server, "update-ref", "-d", "refs/heads/main"]);
+    assert_eq!(
+        session.push(&repo, &token, Some("main")).unwrap()["outcome"],
+        "lease_stale"
+    );
+    assert!(
+        !repo
+            .run(&[
+                "--git-dir",
+                &server,
+                "show-ref",
+                "--verify",
+                "refs/heads/main"
+            ])
+            .status
+            .success()
+    );
+    repo.git(&["--git-dir", &server, "update-ref", "refs/heads/main", &base]);
     let token = session.confirmation(&repo, force());
     let result = session.push(&repo, &token, Some("main")).unwrap();
     assert_eq!(result["outcome"], "fast_forwarded", "{result}");
@@ -542,7 +759,42 @@ fn cancelled_push_rechecks_its_frozen_destination_without_retrying() {
     repo.commit_file("file", "next", "next");
     let next = repo.text(&["rev-parse", "HEAD"]);
     let session = Session::default();
-    let main = || request("refs/heads/main", Mode::Normal);
+    let main = || {
+        let mut request = request("refs/heads/main", Mode::Normal);
+        request.set_upstream = true;
+        request
+    };
+    let pre_push = repo.path.join(".git/hooks/pre-push");
+    let remote_ready = Path::new(&destination).join("ready");
+    for (script, ready) in [
+        (pre_push.clone(), repo.path.join("ready")),
+        (
+            Path::new(&destination).join("hooks/pre-receive"),
+            remote_ready.clone(),
+        ),
+    ] {
+        hook(&script, "#!/bin/sh\n: > ready\nsleep 30\nexit 1\n");
+        let token = session.confirmation(&repo, main());
+        let report = interrupt_push(&session, &repo, &token, &ready);
+        assert_eq!(report["outcome"], "remote_unknown");
+        assert_eq!(report["unknown_reason"], "cancelled");
+        let token = report["verification_token"].as_str().unwrap();
+        let check = recheck(
+            &repo.path,
+            token,
+            "recheck",
+            &session.context(),
+            &session.pending,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(check).unwrap()["comparison"],
+            "matches_previous"
+        );
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_file(ready).unwrap();
+    }
+
     let token = session.confirmation(&repo, main());
     session.cancel.store(true, Ordering::Relaxed);
     assert_eq!(
@@ -555,23 +807,25 @@ fn cancelled_push_rechecks_its_frozen_destination_without_retrying() {
         &Path::new(&destination).join("hooks/post-receive"),
         "#!/bin/sh\n: > ready\nsleep 30\n",
     );
-    let report = std::thread::scope(|scope| {
-        let push = scope.spawn(|| session.push(&repo, &token, None).unwrap());
-        let deadline = std::time::Instant::now() + Duration::from_secs(25);
-        while !Path::new(&destination).join("ready").is_file()
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        session.cancel.store(true, Ordering::Relaxed);
-        assert!(Path::new(&destination).join("ready").is_file());
-        push.join().unwrap()
-    });
+    let report = interrupt_push(&session, &repo, &token, &remote_ready);
     assert_eq!(report["outcome"], "remote_unknown", "{report}");
     assert_eq!(report["unknown_reason"], "cancelled");
     let token = report["verification_token"].as_str().unwrap();
     repo.git(&["remote", "set-url", "origin", &alternate]);
-    session.cancel.store(false, Ordering::Relaxed);
+    let head = Path::new(&destination).join("HEAD");
+    let unavailable_head = head.with_file_name("HEAD.unavailable");
+    std::fs::rename(&head, &unavailable_head).unwrap();
+    assert!(matches!(
+        recheck(
+            &repo.path,
+            token,
+            "unavailable",
+            &session.context(),
+            &session.pending
+        ),
+        Err(Issue::RemoteUnknown { .. })
+    ));
+    std::fs::rename(unavailable_head, head).unwrap();
     let check = recheck(
         &repo.path,
         token,
@@ -593,6 +847,213 @@ fn cancelled_push_rechecks_its_frozen_destination_without_retrying() {
             .status
             .success()
     );
+    assert!(
+        !repo
+            .run(&["config", "--get", "branch.main.remote"])
+            .status
+            .success()
+    );
+}
+
+fn interrupt_push(
+    session: &Session,
+    repo: &TempRepo,
+    token: &str,
+    ready: &Path,
+) -> serde_json::Value {
+    let report = std::thread::scope(|scope| {
+        let push = scope.spawn(|| session.push(repo, token, None).unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(40);
+        while !ready.is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let mutation_available = session.mutation.try_lock().is_ok();
+        session.cancel.store(true, Ordering::Relaxed);
+        assert!(ready.is_file(), "fixture did not reach {}", ready.display());
+        assert!(mutation_available);
+        push.join().unwrap()
+    });
+    session.cancel.store(false, Ordering::Relaxed);
+    report
+}
+
+#[test]
+fn http_push_can_be_interrupted_after_the_pack_request_starts() {
+    let repo = TempRepo::new();
+    repo.commit_file("file", "base", "base");
+    let tmp = TempDir::new("gm98-http-push");
+    let bare = bare(&repo, &tmp, "server.git");
+    let upload = smart_advertisement(&repo, &bare, "upload-pack");
+    let receive = smart_advertisement(&repo, &bare, "receive-pack");
+    repo.commit_file("file", "next", "next");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://target-user-secret@{}/target-path-secret",
+        listener.local_addr().unwrap()
+    );
+    repo.git(&["remote", "add", "origin", &url]);
+    config(&repo, "credential.helper", "");
+    let session = Session::default();
+    let preview = session
+        .preview(&repo, request("refs/heads/main", Mode::Normal))
+        .unwrap();
+    let (_, observation) = one_http_response(listener.try_clone().unwrap(), &upload, || {
+        session.observe(&repo, &preview.preview_token)
+    });
+    let observation = observation.unwrap();
+    let Preparation::Confirmable {
+        confirmation_token, ..
+    } = &observation.preparation
+    else {
+        panic!("HTTP observation was not confirmable");
+    };
+    let mut events = Vec::new();
+    let report = std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let mut connection = accept_http(&listener);
+            let request = read_http_headers(&mut BufReader::new(&connection));
+            assert!(request.contains("service=git-receive-pack"), "{request}");
+            connection.write_all(receive.as_bytes()).unwrap();
+            drop(connection);
+            let connection = accept_http(&listener);
+            let mut request = BufReader::new(&connection);
+            assert!(read_http_headers(&mut request).starts_with("POST "));
+            request.read_exact(&mut [0]).unwrap();
+            session.cancel.store(true, Ordering::Relaxed);
+            // Hold the response until Git closes the transfer.
+            let _ = request.read_to_end(&mut Vec::new());
+        });
+        let context = fetch::Context {
+            stall: Duration::from_secs(20),
+            ..session.context()
+        };
+        let report = confirmed_push(
+            &repo.path,
+            confirmation_token,
+            None,
+            "transfer-test",
+            &context,
+            &session.pending,
+            &mut |event| events.push(serde_json::to_value(event).unwrap()),
+        )
+        .unwrap();
+        assert!(
+            server.join().is_ok(),
+            "{}",
+            serde_json::to_value(&report).unwrap()
+        );
+        report
+    });
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["outcome"], "remote_unknown");
+    assert_eq!(report["unknown_reason"], "cancelled");
+    assert!(events.iter().any(|event| event["phase"] == "transferring"));
+    assert_eq!(events.last().unwrap()["phase"], "finished");
+    let ipc = serde_json::to_string(&(preview, observation, report, events)).unwrap();
+    assert!(
+        !ipc.contains("target-user-secret") && !ipc.contains("target-path-secret"),
+        "{ipc}"
+    );
+}
+
+fn smart_advertisement(repo: &TempRepo, bare: &str, service: &str) -> String {
+    let advertised = repo.git(&[service, "--stateless-rpc", "--advertise-refs", bare]);
+    let advertised = std::str::from_utf8(&advertised.stdout).unwrap();
+    let service_line = format!("# service=git-{service}\n");
+    let prelude = format!("{:04x}{service_line}0000", service_line.len() + 4);
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-git-{service}-advertisement\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{prelude}{advertised}",
+        prelude.len() + advertised.len()
+    )
+}
+
+fn accept_http(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match listener.accept() {
+            Ok((connection, _)) => {
+                connection.set_nonblocking(false).unwrap();
+                connection
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                return connection;
+            }
+            Err(error)
+                if error.kind() == ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("HTTP fixture did not receive a connection: {error}"),
+        }
+    }
+}
+
+fn read_http_headers(reader: &mut impl BufRead) -> String {
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let mut header = String::new();
+    loop {
+        header.clear();
+        if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+            return line;
+        }
+    }
+}
+
+#[test]
+fn normal_push_refuses_unborn_detached_and_missing_remote_history() {
+    let repo = TempRepo::new();
+    let session = Session::default();
+    let main = || request("refs/heads/main", Mode::Normal);
+    assert!(matches!(
+        session.preview(&repo, main()),
+        Err(Issue::SecurityRefusal { .. })
+    ));
+    repo.commit_file("file", "base", "base");
+    let tmp = TempDir::new("gm98-unavailable-commit");
+    let server = bare(&repo, &tmp, "server.git");
+    let other = second_clone(&repo, &tmp, &server);
+    repo.git(&["remote", "add", "origin", &server]);
+    repo.git(&["switch", "--detach"]);
+    assert!(matches!(
+        session.preview(&repo, main()),
+        Err(Issue::SecurityRefusal { .. })
+    ));
+    repo.git(&["switch", "main"]);
+    repo.git(&[
+        "-C",
+        &other,
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "remote only",
+    ]);
+    repo.git(&[
+        "-C",
+        &other,
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/main",
+    ]);
+    let remote_id = repo.text(&["-C", &other, "rev-parse", "HEAD"]);
+    let preview = session.preview(&repo, main()).unwrap();
+    let obs = session.observe(&repo, &preview.preview_token).unwrap();
+    assert!(matches!(obs.remote_state, RemoteRef::Present { id } if id == remote_id));
+    assert!(matches!(
+        obs.preparation,
+        Preparation::SecurityRefusal { graph: None, .. }
+    ));
+    assert!(!repo.run(&["cat-file", "-e", &remote_id]).status.success());
+    assert!(
+        !repo
+            .run(&["show-ref", "--verify", "refs/remotes/origin/main"])
+            .status
+            .success()
+    );
 }
 
 #[test]
@@ -605,6 +1066,7 @@ fn preview_refuses_mirror_custom_vcs_and_unsupported_signing() {
     for (key, value) in [
         ("remote.origin.mirror", "true"),
         ("remote.origin.vcs", "helper"),
+        ("push.gpgSign", "true"),
         ("push.gpgSign", "if-asked"),
     ] {
         config(&repo, key, value);
@@ -860,10 +1322,7 @@ fn observation_and_confirmation_bind_full_snapshot_and_exact_remote_ref() {
     let mut request_main = request("refs/heads/main", Mode::Normal);
     request_main.set_upstream = true;
     let preview = session.preview(&repo, request_main.clone()).unwrap();
-    assert_eq!(
-        preview.target.proposed_tracking_ref.as_deref(),
-        Some("refs/remotes/origin/main")
-    );
+    assert!(preview.target.proposed_tracking_ref.is_none());
     let other = TempRepo::new();
     assert!(matches!(
         session.observe(&other, &preview.preview_token),
