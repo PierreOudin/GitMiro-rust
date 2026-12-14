@@ -1,0 +1,13 @@
+git version 2.39.5
+To ../A.git
+b6e5d4145086915989899f736496b6766075b199	refs/heads/only-B
+To ../A.git
+To ../A.git
+../B.git
+To ../A.git
+To ../B.git
+To ../A.git
+To ../A.git
+To ../A.git
+To ../A.git
+A advanced, B stayed at the shared lease OID.

@@ -1,0 +1,81 @@
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+PASS release app opens isolated fixture
+PASS sync panel shows branch and last-fetch caveat
+PASS opening Pull performs no fetch or local mutation
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+PASS D4 requires reconfirmation after remote advances -> Pull · fast-forward onlyLocal branchmain · 04222cb510e7Remote / upstreamorigin / refs/heads/mainEffective fetch URLhttp://127.0.0.1:62750/remote.gitTracking ref (last fetch)refs/remotes/origin/main · fd1deee82127Local relation (last fetch)0 ahead / 1 behindIncoming commits1 totalfd1deee82127 Remote changeUntracked files0Ahead/behind and incoming commits reflect the last fetch. Pull will fetch the current upstream after you confirm.Remote branch advanced since the preview.Fetch: fetchedorigin/HEAD: 04222cb510e7 → fd1deee82127origin/main: 04222cb510e7 → fd1deee82127Local integration: needs_confirmation; branch main 04222cb510e7 → unknownIncoming at fetched OID: 1 totalfd1deee82127 Remote changerefs/remotes/origin/main now holds fd1deee82127722d5ec2bf4099b85c00b1e409f6, not the commit you confirmed: review the 1 incoming commit(s) and confirm again. GitMiro did not change the branch, the index or the working treeCancelThe remote branch changed after the first preview. Review the new OID and incoming commits, then confirm this exact fetched commit. GitMiro will not fetch again.Confirm updated upstream
+PASS new upstream OID is shown
+PASS reconfirmed pull fast-forwards to the observed remote OID -> local=fd1deee82127722d5ec2bf4099b85c00b1e409f6 remote=fd1deee82127722d5ec2bf4099b85c00b1e409f6
+PASS push preview is local and destination not yet observed -> Push branchRemoteChoose a remote…originRemote branch under refs/heads/Normal pushForce-with-lease… Configure upstream after a successful push (optional)Local sourcerefs/heads/main 3f6b4e4131e9Push URLhttp://127.0.0.1:62750/…Remote destination / refspecrefs/heads/main · 3f6b4e4131e9590764dbc1c1427f96267dcd93bc:refs/heads/mainCurrent upstreamrefs/remotes/origin/mainCancelObserve remote…
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+PASS confirmed push updates only the selected remote branch -> remote=3f6b4e4131e9590764dbc1c1427f96267dcd93bc local=3f6b4e4131e9590764dbc1c1427f96267dcd93bc
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+PASS force-with-lease lists endangered commits and exact destination -> Force push with leaseRemote destinationorigin / refs/heads/mainPush URLhttp://127.0.0.1:62750/…Exact refspec58ac8ea3abe6838016790beb49f39502915056d3:refs/heads/mainSource OID58ac8ea3abe6Observed remote OID62934e193dd11 outgoing commit(s). Remote is not an ancestor of source.1 commit(s) will no longer be reachable from this remote branch:62934e193dd1History rewrite warning: the lease expects 62934e193dd17f9bdcd88ac302515c8165343b4f.Type exactly main to confirmCancelValidate confirmation
+PASS force confirmation remains disabled for incorrect text
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+git-http GET /remote.git/info/refs?service=git-receive-pack
+PASS stale lease is refused without retry or remote rewrite -> remote=210ad65090b502351f983aaa189952c1e6fdcd88
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+PASS fresh lease preview lists commits removed from remote reachability -> Force push with leaseRemote destinationorigin / refs/heads/mainPush URLhttp://127.0.0.1:62750/…Exact refspec58ac8ea3abe6838016790beb49f39502915056d3:refs/heads/mainSource OID58ac8ea3abe6Observed remote OID210ad65090b51 outgoing commit(s). Remote is not an ancestor of source.2 commit(s) will no longer be reachable from this remote branch:210ad65090b562934e193dd1History rewrite warning: the lease expects 210ad65090b502351f983aaa189952c1e6fdcd88.Type exactly main to confirmCancelValidate confirmation
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+PASS explicit force-with-lease rewrites only the selected remote branch -> remote=58ac8ea3abe6838016790beb49f39502915056d3 source=58ac8ea3abe6838016790beb49f39502915056d3
+PASS no credentials or raw fixture paths exposed in rendered dialogs
+E2E screenshots written to the supplied output directory
+14/14 passed; temporary fixture
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-receive-pack
+PASS Git recognizes the actual SSH signature
+PASS Release app opens isolated signed-pull fixture
+PASS sync actions load for signed-pull fixture -> SyncCurrent branch main · 1eff554453cfUpstream origin/main · 0 ahead / 0 behind (last fetched refs)Pull… Ctrl+UPush… Ctrl+P
+PASS pull dialog opens from Ctrl+U -> Pull · fast-forward onlyReading local branch and upstream state…CancelReload previewConfirm pull
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-upload-pack
+signature-http POST /remote.git/git-upload-pack
+PASS Pull requests reconfirmation for newer signed OID -> Pull · fast-forward onlyLocal branchmain · 1eff554453cfRemote / upstreamorigin / refs/heads/mainEffective fetch URLhttp://127.0.0.1:60712/remote.gitTracking ref (last fetch)refs/remotes/origin/main · cab2b93fc6d4Local relation (last fetch)0 ahead / 1 behindIncoming commits1 totalcab2b93fc6d4 Signed upstreamUntracked files0Ahead/behind and incoming commits reflect the last fetch. Pull will fetch the current upstream after you confirm.Remote branch advanced since the preview.Fetch: fetchedorigin/HEAD: 1eff554453cf → cab2b93fc6d4origin/main: 1eff554453cf → cab2b93fc6d4Local integration: needs_confirmation; branch main 1eff554453cf → unknownIncoming at fetched OID: 1 totalcab2b93fc6d4 Signed upstreamrefs/remotes/origin/main now holds cab2b93fc6d4c54f5a86da0ea090cf31dc404eac, not the commit you confirmed: review the 1 incoming commit(s) and confirm again. GitMiro did not change the branch, the index or the working treeCancelThe remote branch changed after the first preview. Review the new OID and incoming commits, then confirm this exact fetched commit. GitMiro will not fetch again.Confirm updated upstream
+PASS D4 preview required one upload-pack observation
+PASS reconfirmed pull accepts real SSH signature and reaches exact OID -> local=cab2b93fc6d4c54f5a86da0ea090cf31dc404eac remote=cab2b93fc6d4c54f5a86da0ea090cf31dc404eac expected=cab2b93fc6d4c54f5a86da0ea090cf31dc404eac
+PASS D4 confirmation performs no second fetch -> upload-pack requests=2->2
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-receive-pack
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-upload-pack
+signature-http POST /remote.git/git-upload-pack
+PASS active signature policy still refuses unsigned upstream -> local=cab2b93fc6d4c54f5a86da0ea090cf31dc404eac remote=19ca7256a34cb75eb10435a35d374f09769149d3 dialog=Pull · fast-forward onlyLocal branchmain · cab2b93fc6d4Remote / upstreamorigin / refs/heads/mainEffective fetch URLhttp://127.0.0.1:60712/remote.gitTracking ref (last fetch)refs/remotes/origin/main · 19ca7256a34cLocal relation (last fetch)0 ahead / 1 behindIncoming commits1 total19ca7256a34c Unsigned upstreamUntracked files0Ahead/behind and incoming commits reflect the last fetch. Pull will fetch the current upstream after you confirm.Pull refused by a safety check.Fetch: not runLocal integration: refused; branch main cab2b93fc6d4 → cab2b93fc6d4HEAD after integration: On main at cab2b93Incoming at fetched OID: 1 total19ca7256a34c Unsigned upstreamIntegration reports no local ref changes.Git refused the fast-forward: fatal: Commit 19ca725 does not have a GPG signature.. GitMiro did not change the branch, the index or the working tree.ORIG_HEAD: 1eff554453cfCancelDone
+PASS publication fixture has no upstream
+PASS publication defaults to no upstream
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-upload-pack
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-receive-pack
+PASS explicit publication writes only chosen branch without upstream -> local=1d6ad001b32de40f39e8a73d687c6b95f143730b remote=1d6ad001b32de40f39e8a73d687c6b95f143730b
+PASS upstream setting is opt-in
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-upload-pack
+signature-http GET /remote.git/info/refs
+signature-http POST /remote.git/git-receive-pack
+PASS opt-in configures upstream after successful publication -> upstream=origin/gm100-publication-upstream remote=eae8397e7a09c8fa9d6556ef13c880dada473b1a
+PASS DOM contains no private signing key or credentials
+15/15 GM-100 signature checks passed; temporary fixture removed

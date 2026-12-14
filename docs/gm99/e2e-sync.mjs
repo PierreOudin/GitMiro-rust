@@ -113,9 +113,9 @@ try{
   await shot("force-lease-success");await click(button("dialog[open]","Done"));
   check("no credentials or raw fixture paths exposed in rendered dialogs",!(await ev("return document.documentElement.outerHTML")).includes("s3cr3t"));
   await themedShot("light","sync-light");await themedShot("dark","sync-dark");
-  console.log(`Screenshots saved to ${shots}`);
+  console.log("E2E screenshots written to the supplied output directory");
 }catch(error){check("driver completed",false,String(error?.stack??error));}
 finally{await finish();await new Promise(resolve=>gitServer.close(resolve));}
-const failed=results.filter(x=>!x.ok);console.log(`${results.length-failed.length}/${results.length} passed; fixture ${work}`);
+const failed=results.filter(x=>!x.ok);console.log(`${results.length-failed.length}/${results.length} passed; temporary fixture`);
 if(!failed.length){try{cleanup();}catch(e){console.log(`cleanup deferred: ${e.message}`);}}
 process.exit(failed.length?1:0);
