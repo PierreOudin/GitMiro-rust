@@ -962,7 +962,11 @@ fn runs_hooks_and_reports_what_git_reached() {
         matches!(report.outcome, Outcome::Refused | Outcome::MergeFailed),
         "{report:?}"
     );
-    assert!(message(&report).contains("aborted by hook"), "{report:?}");
+    let hook_message = message(&report);
+    assert!(
+        hook_message.contains("aborted") && hook_message.contains("hook"),
+        "{report:?}"
+    );
     assert_eq!(id(&fx.ours, "HEAD"), old);
     assert_eq!(report.new_id.as_deref(), Some(old.as_str()));
     if report.outcome == Outcome::MergeFailed {

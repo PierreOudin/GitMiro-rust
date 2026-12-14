@@ -176,7 +176,7 @@ export function SyncActions({ path, branches, remotes, networkBusy, locked, onNe
         </footer>
       </form>
     </dialog>}
-    {push&&<dialog className="dialog branch-dialog sync-dialog" aria-labelledby="sync-push-title" ref={node=>{pushRef.current=node;if(node&&!node.open)dialogShow(node);}} onCancel={onEscape}>
+    {push&&<dialog className="dialog branch-dialog sync-dialog" aria-labelledby="sync-push-title" ref={node=>{pushRef.current=node;if(node&&!node.open){dialogShow(node);node.querySelector<HTMLElement>("[data-cancel]")?.focus();}}} onCancel={onEscape}>
       <form onSubmit={e=>{e.preventDefault();if(push.report?.outcome==="remote_unknown")void verifyRemote();else if(push.confirmation)void executePush();else if(push.observation)void confirmPush();else if(push.local)void observeRemote();else void prepareLocal();}}>
         <h2 id="sync-push-title">{push.mode==="force_with_lease"?"Force push with lease":"Push branch"}</h2>
         {!push.observation&&!push.report&&<>
