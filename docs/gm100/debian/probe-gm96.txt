@@ -64,9 +64,9 @@ Applying autostash resulted in conflicts.
 Your changes are safe in the stash.
 without --no-autostash: exit 0, status UU f.txt , HEAD moved, stashes 1
 == 12 unstaged change to a file the upstream does not change
-exit 0: HEAD fast-forwarded to the upstream, status  M g.txt 
+exit 0: HEAD fast-forwarded to the upstream, status  M g.txt
 == 13 staged change to a file the upstream does not change
-exit 0: HEAD fast-forwarded to the upstream, status M  g.txt 
+exit 0: HEAD fast-forwarded to the upstream, status M  g.txt
 == 14 untracked file the upstream adds (colliding) / untracked file elsewhere
 error: The following untracked working tree files would be overwritten by merge:
 	new.txt
@@ -81,7 +81,7 @@ error: The following untracked working tree files would be overwritten by merge:
 Please move or remove them before you merge.
 [gitmiro] exit 1, ign/x.txt now: precious
 == 16 hooks run by a fast-forward merge (post-merge, reference-transaction)
-exit 0, hooks run:  1 post-merge 4 reference-transaction 
+exit 0, hooks run:  1 post-merge 4 reference-transaction
 == 17 detached HEAD
 exit 0: HEAD fast-forwarded to the upstream, HEAD: detached, main moved: no
 == 18 unborn branch (repository without commit) with a fetched upstream
@@ -90,7 +90,7 @@ exit 0, HEAD now: 5bae6aa on refs/heads/main
 ######## C. git push with an explicit remote and refspec
 push options: push --porcelain --no-follow-tags --no-signed --recurse-submodules=no --receive-pack=git-receive-pack
 == 20 explicit refspec vs remote.origin.push, push.default=matching, remote.pushDefault, branch.main.pushRemote
-plain 'git push' would do: No refs in common and none specified; doing nothing. Perhaps you should specify a branch. fatal: the remote end hung up unexpectedly error: failed to push some refs to '<work>/r2.git' 
+plain 'git push' would do: No refs in common and none specified; doing nothing. Perhaps you should specify a branch. fatal: the remote end hung up unexpectedly error: failed to push some refs to '<work>/r2.git'
 To <work>/r.git
 [ ]	94fabeb2fab5ede6c410d20b15f59f6bdeae11c9:refs/heads/main	5bae6aa..94fabeb
 exit 0
@@ -102,7 +102,7 @@ r.git main = C: yes; r.git side: none; r2.git main: none
 fatal: --mirror can't be combined with refspecs
 exit 128, r.git main = C: no
 == 23 several URLs / several push URLs
-get-url --push --all: r.git r2.git 
+get-url --push --all: r.git r2.git
 To <work>/r.git
 [ ]	a3310ca643bad37886304fc273ad157911987ba0:refs/heads/main	6ce55fe..a3310ca
 To <work>/r2.git
@@ -179,7 +179,7 @@ with lease (stale id): exit 1
 [ ]	9c41b222809bdf09101e2a4e62539977db74cb2f:refs/heads/main	003752c..9c41b22
 without lease: exit 0
 == 35 server refusal: pre-receive hook declines (protected branch)
-remote: main is protected        
+remote: main is protected
 error: failed to push some refs to 'r.git'
 To r.git
 !	67527577923c94f0d0819781100388113d9c0224:refs/heads/main	[remote rejected] (pre-receive hook declined)
@@ -187,7 +187,7 @@ Done
 exit 1
 tracking unchanged: yes
 == 36 server receive.denyNonFastForwards=true and a valid explicit lease
-remote: error: denying non-fast-forward refs/heads/main (you should pull first)        
+remote: error: denying non-fast-forward refs/heads/main (you should pull first)
 error: failed to push some refs to 'r.git'
 To r.git
 !	86dec764a79114acfa8319b7cde5ca69bf2cc08f:refs/heads/main	[remote rejected] (non-fast-forward)

@@ -11,7 +11,7 @@ upstream=refs/remotes/origin/main
 == P3 branch.main.mergeOptions=--squash with --ff-only, without and with --no-squash
 Squash commit -- not updating HEAD
 exit 0
-HEAD moved: no; staged: f 
+HEAD moved: no; staged: f
 exit 0
 HEAD moved: yes
 == P4 untracked file in the way: exit, ORIG_HEAD
