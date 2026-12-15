@@ -2714,6 +2714,22 @@ async fn delete_tag_confirmed(
     .await
 }
 
+#[tauri::command]
+async fn push_local_tag(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    remote: String,
+    refname: String,
+    expected_object_id: String,
+) -> Result<(), String> {
+    let app = state.inner().clone();
+    in_open_repository(state, path, true, "Could not publish tag", move |root| {
+        no_fetch_running(&app)?;
+        tags::publish(root, &remote, &refname, &expected_object_id)
+    })
+    .await
+}
+
 /// Remote changes are refused while a fetch runs: it checked the remotes once and fetches them one by one (GM-93).
 /// Called under the mutation lock, which a fetch also takes to check its request, so neither sees the other half-way.
 fn no_fetch_running(state: &AppState) -> Result<(), String> {
@@ -3120,6 +3136,7 @@ pub fn run() {
             create_tag_confirmed,
             prepare_tag_deletion,
             delete_tag_confirmed,
+            push_local_tag,
             fetch_remotes,
             cancel_fetch,
             pull_preview,

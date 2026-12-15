@@ -65,4 +65,22 @@ Une sonde interactive binaire reproductible est ajoutée dans `docs/gm102/probe-
 
 Sous Windows Git 2.51.0 et WSL Git 2.43.0, les sous-scénarios présents dans la sonde réussissent : transaction démarrée, `option no-deref` acceptée, `prepare: ok`, deuxième `git update-ref` bloqué par le verrou, `abort: ok`, ref toujours absente, puis création réussie après abandon (verrou libéré). Journaux : `docs/gm102/prepared-transaction-windows-git-2.51.txt` et `docs/gm102/prepared-transaction-wsl-git-2.43.txt`.
 
-Cette preuve limitée établit l’exclusion d’un second client Git pour la création d’une ref absente avec le backend files utilisé par défaut. Elle ne couvre pas encore les remplacements symboliques, la suppression, les hooks, SHA-256, reftable, les délais/erreurs du helper Rust ni les autres cas prévus par GM-102. Le backend n’a pas encore été modifié; GM-102 reste donc In Review et GM-103 ne doit pas démarrer sur la seule base de cette sonde partielle. Docker reste indisponible dans cet environnement.
+Le protocole est intégré dans un helper ciblé de `tags.rs` pour l’installation des trois types de tags locaux et leur suppression. Il garde le premier Git vivant entre `prepare` et `commit`/`abort`, draine stdout/stderr séparément, borne les attentes à 30 s, ne commit jamais si la vérification sous verrou échoue et n’efface aucun lockfile. Après résultat incertain, les appels vérifient l’état effectif et ne tentent aucun nettoyage correctif. Les vérifications de suppression comparent l’OID direct, jamais l’OID pelé.
+
+La sonde interactive complète les scénarios de verrouillage de création : sous Windows 2.51 et WSL 2.43, `symbolic-ref` comme `update-ref` échouent pendant `prepare`, abort conserve l’absence et libère effectivement le verrou. Les tests de format SHA-1 et SHA-256 passent sur les deux versions. Git 2.51.0 accepte reftable et le scénario passe aussi sur ce backend; Git 2.43.0 ne reconnaît pas `git init --ref-format=reftable`, donc le backend n’est pas disponible sur cette version. Docker/Git 2.39.5 reste indisponible.
+
+Les tests Rust couvrent les symrefs valides et pendantes, les cibles/branches préservées, le refus d’un hook `reference-transaction`, l’échec de vérification et la libération des verrous, le CAS, les refs packed, SHA-256, la création légère/annotée/signée, la suppression par OID direct et la publication d’un tag choisi. Les clients Git concurrents et le reftable sont couverts par les sondes dédiées. Le timeout backend est borné par phase; aucun test de délai artificiel n’est ajouté, car une erreur de vérification déterministe exerce le chemin d’abandon sans ralentir la suite.
+
+La sonde ne prétend pas protéger un processus qui réécrit directement les fichiers internes sans respecter les verrous, ni des namespaces externes non verrouillés. Les collisions de casse/namespace restent vérifiées par les contrôles de nom Windows et Git; leur comportement physique dépend du backend et du système de fichiers.
+
+GM-103 a été engagé après la preuve que Git conserve les verrous préparés. Sa page Notion suit séparément son état.
+
+## Validation finale GM-102 — 2026-12-15
+
+- Windows Git 2.51.0 : probe prepared refs files SHA-1/SHA-256 et reftable SHA-1 réussis; aucune tentative concurrente `symbolic-ref` ou `update-ref` n’a passé le verrou.
+- WSL Git 2.43.0 : probe files SHA-1/SHA-256 réussi; reftable non disponible car l’option `git init --ref-format` n’existe pas dans cette version.
+- Windows : `cargo fmt --check`, Clippy strict, suite Rust 319 réussis + 1 ignoré; les 25 tests Tags repassés après ajout du cas packed-ref.
+- WSL : `cargo fmt --check`, Clippy strict, suite Rust 320 réussis + 1 ignoré; le cas packed-ref est inclus.
+- Frontend : 67 tests et `npm run build` réussis. `git diff --check` réussi.
+- Docker/Git 2.39.5 non vérifiable, daemon Docker Desktop arrêté. Conformément à l’exception GM-102, ce contrôle reste reporté à GM-104; aucun succès 2.39.5 n’est déclaré.
+- Limite de confiance : la garantie observée concerne les clients Git qui respectent les verrous du dépôt; elle ne couvre pas l’écriture directe des fichiers internes. Reftable n’est pas offert par Git 2.43. Les collisions namespace/casse restent soumises aux validations Git/Windows et au backend actif.

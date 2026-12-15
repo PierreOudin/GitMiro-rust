@@ -25,6 +25,7 @@ import {
 } from "./branches";
 import { type RemotePrompt, FETCH_RUNNING, FetchDialog, FetchPanel, RemoteDetails, RemoteDialog } from "./RemoteActions";
 import { SyncActions } from "./SyncActions";
+import { TagActions } from "./TagActions";
 import {
   type FetchPrompt,
   type FetchRun,
@@ -129,7 +130,6 @@ const COMMIT_ROW_HEIGHT = 50;
 const REFERENCE_GROUPS: Array<{ kind: GitReference["kind"]; label: string }> = [
   { kind: "local", label: "Local branches" },
   { kind: "remote", label: "Remotes" },
-  { kind: "tag", label: "Tags" },
 ];
 
 function referenceKey(reference: GitReference) {
@@ -1549,6 +1549,20 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                   </ul>
                 </section>
               ))}
+              <TagActions
+                path={repository.path}
+                head={repository.history_head}
+                remotes={remotes?.remotes.map((remote) => remote.name) ?? []}
+                busy={branchBusy || fetching}
+                onNavigate={(refname, commitId) => {
+                  const key = `tag:${refname.replace(/^refs\/tags\//, "")}`;
+                  setHistoryFilter(key);
+                  if (!repository.history_refs.references.some((reference) => referenceKey(reference) === key)) {
+                    setActivity(`Tag target ${commitId.slice(0, 12)} selected; reload the repository history to refresh refs`);
+                  }
+                }}
+                onChanged={() => { void openRepository(repository.path, null); }}
+              />
             </aside>
             <section className="history-panel" aria-label="Commit history">
               {selectedDiff ? (

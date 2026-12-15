@@ -1,5 +1,6 @@
 use super::{
     Confirmation, CreateRequest, TagMode, create, delete, list, prepare_create, prepare_delete,
+    prepared_ref_transaction, publish, symbolic_target,
 };
 use crate::{Collect, execute_ok};
 use std::process::Command;
@@ -682,4 +683,169 @@ fn explicitly_signed_ssh_tag_is_reported_as_present_and_verifies_when_tooling_ex
         .unwrap();
     assert!(tag.signature_present);
     assert_eq!(tag.message.as_deref(), Some("real signature"));
+}
+
+#[test]
+fn publishes_only_the_selected_tag_and_refuses_a_remote_collision() {
+    let repo = Repo::new(None);
+    let remote = repo.0.join("remote.git");
+    git(
+        &repo.0,
+        &["init", "--bare", "--quiet", remote.to_str().unwrap()],
+    );
+    git(
+        &repo.0,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let commit = repo.commit();
+    git(&repo.0, &["tag", "chosen", &commit]);
+    git(&repo.0, &["tag", "untouched", &commit]);
+    let chosen_oid = text(&repo.0, &["rev-parse", "refs/tags/chosen"]);
+    publish(&repo.0, "origin", "refs/tags/chosen", &chosen_oid).unwrap();
+    let published = text(&repo.0, &["ls-remote", "--refs", "origin"]);
+    assert!(published.contains("refs/tags/chosen"));
+    assert!(!published.contains("refs/tags/untouched"));
+    assert!(publish(&repo.0, "origin", "refs/tags/chosen", &chosen_oid).is_err());
+    assert!(
+        publish(
+            &repo.0,
+            "origin",
+            "refs/tags/untouched",
+            &"0".repeat(chosen_oid.len())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn prepared_transactions_refuse_valid_and_dangling_symbolic_tags_without_changing_targets() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let head_ref = text(&repo.0, &["symbolic-ref", "HEAD"]);
+    git(&repo.0, &["symbolic-ref", "refs/tags/valid-sym", &head_ref]);
+    git(
+        &repo.0,
+        &[
+            "symbolic-ref",
+            "refs/tags/dangling-sym",
+            "refs/heads/missing",
+        ],
+    );
+    let zero = "0".repeat(commit.len());
+    for (name, target) in [
+        ("refs/tags/valid-sym", head_ref.as_str()),
+        ("refs/tags/dangling-sym", "refs/heads/missing"),
+    ] {
+        let operation = format!("update {name} {commit} {zero}");
+        assert!(
+            prepared_ref_transaction(&repo.0, &operation, || {
+                if symbolic_target(&repo.0, name)?.is_some() {
+                    Err("symbolic ref observed under prepared lock".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(
+            symbolic_target(&repo.0, name).unwrap().as_deref(),
+            Some(target)
+        );
+    }
+    assert_eq!(text(&repo.0, &["rev-parse", &head_ref]), commit);
+}
+
+#[test]
+fn prepared_verification_failure_aborts_and_releases_the_ref_lock() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let zero = "0".repeat(commit.len());
+    let operation = format!("update refs/tags/aborted {commit} {zero}");
+    assert!(
+        prepared_ref_transaction(&repo.0, &operation, || {
+            Err("simulated verification failure".to_owned())
+        })
+        .is_err()
+    );
+    assert_eq!(
+        crate::execute(
+            git_in_test(
+                &repo.0,
+                &["show-ref", "--verify", "--quiet", "refs/tags/aborted"]
+            ),
+            Collect::default(),
+        )
+        .unwrap()
+        .0
+        .status
+        .code(),
+        Some(1)
+    );
+    git(
+        &repo.0,
+        &["update-ref", "refs/tags/aborted", &commit, &zero],
+    );
+    assert_eq!(text(&repo.0, &["rev-parse", "refs/tags/aborted"]), commit);
+}
+
+#[test]
+fn deletes_a_packed_direct_tag_by_its_direct_object_id() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    git(&repo.0, &["tag", "packed", "-m", "annotated", &commit]);
+    let ref_id = text(&repo.0, &["rev-parse", "refs/tags/packed"]);
+    assert_ne!(ref_id, commit);
+    git(&repo.0, &["pack-refs", "--all", "--prune"]);
+    assert!(!repo.0.join(".git/refs/tags/packed").exists());
+    let prep = prepare_delete(&repo.0, "refs/tags/packed").unwrap();
+    assert_eq!(prep.ref_object_id, ref_id);
+    delete(
+        &repo.0,
+        &prep,
+        &Confirmation {
+            token: prep.token.clone(),
+        },
+    )
+    .unwrap();
+    assert!(
+        list(&repo.0)
+            .unwrap()
+            .tags
+            .iter()
+            .all(|tag| tag.name.as_deref() != Some("packed"))
+    );
+    assert_eq!(text(&repo.0, &["rev-parse", "HEAD"]), commit);
+}
+
+#[test]
+fn a_reference_transaction_hook_can_reject_preparation_without_installing_the_tag() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let hooks = repo.0.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif test \"$1\" = prepared; then echo refused-by-test-hook >&2; exit 1; fi\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(
+        &repo.0,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let request = request("hook-refused", &commit, TagMode::Lightweight, None);
+    let prep = prepare_create(&repo.0, &request).unwrap();
+    assert!(create(&repo.0, &request, &prep).is_err());
+    assert!(
+        list(&repo.0)
+            .unwrap()
+            .tags
+            .iter()
+            .all(|tag| tag.name.as_deref() != Some("hook-refused"))
+    );
 }

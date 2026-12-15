@@ -2,6 +2,7 @@
 """Exercise update-ref's interactive prepared-transaction lock on this Git build."""
 
 import pathlib
+import argparse
 import queue
 import subprocess
 import tempfile
@@ -13,10 +14,21 @@ def run(repo: str, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--object-format", choices=("sha1", "sha256"), default="sha1")
+    parser.add_argument("--ref-format", choices=("files", "reftable"), default="files")
+    args = parser.parse_args()
     print(subprocess.run(["git", "--version"], check=True, capture_output=True).stdout.decode().strip())
     with tempfile.TemporaryDirectory(prefix="gm102-prepared-") as repo:
         root = pathlib.Path(repo)
-        run(repo, "init", "-q")
+        init = ["init", "-q", f"--object-format={args.object_format}"]
+        if args.ref_format == "reftable":
+            init.append("--ref-format=reftable")
+        initialized = run(repo, *init)
+        if initialized.returncode:
+            print("backend/object format unavailable:", initialized.stderr.decode().strip())
+            return
+        print("object format:", args.object_format, "ref backend:", args.ref_format)
         run(repo, "config", "user.name", "GM-102 probe")
         run(repo, "config", "user.email", "gm102@example.invalid")
         (root / "fixture").write_text("probe\n", encoding="utf-8")
@@ -57,6 +69,11 @@ def main() -> None:
 
             symbolic = run(repo, "symbolic-ref", "--quiet", "--no-recurse", ref.decode())
             print("symbolic-ref exit:", symbolic.returncode)
+            symbolic_write = run(repo, "symbolic-ref", ref.decode(), "refs/heads/main")
+            print("competing symbolic-ref exit:", symbolic_write.returncode)
+            print("competing symbolic-ref stderr:", symbolic_write.stderr.decode().strip())
+            if symbolic_write.returncode == 0:
+                raise RuntimeError("symbolic-ref changed a prepared ref")
             competitor = run(repo, "update-ref", "--no-deref", ref.decode(), oid.decode(), zero.decode())
             print("competing create exit:", competitor.returncode)
             print("competing create stderr:", competitor.stderr.decode().strip())

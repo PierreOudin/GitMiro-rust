@@ -7,8 +7,12 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -90,6 +94,138 @@ pub(crate) struct Confirmation {
 
 const STALE: &str =
     "The tags changed since preparation. Nothing was changed; reload the tags and prepare again";
+const REF_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn protocol_line(child: &mut Child, line: &str) -> Result<(), String> {
+    let stdin = child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| "Git ref transaction stdin closed unexpectedly".to_owned())?;
+    stdin
+        .write_all(line.as_bytes())
+        .and_then(|_| stdin.write_all(b"\n"))
+        .and_then(|_| stdin.flush())
+        .map_err(|_| "Git ref transaction stdin closed unexpectedly".to_owned())
+}
+
+fn protocol_response(
+    child: &mut Child,
+    responses: &mpsc::Receiver<Result<String, String>>,
+    expected: &str,
+    deadline: Instant,
+) -> Result<(), String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let response = responses
+        .recv_timeout(remaining)
+        .map_err(|_| "Git ref transaction timed out or closed its protocol output".to_owned())??;
+    if response == expected {
+        Ok(())
+    } else {
+        let _ = child.kill();
+        Err(format!("Git ref transaction failed: {response}"))
+    }
+}
+
+/// Run one narrowly scoped local ref mutation while retaining Git's prepared ref locks.
+fn prepared_ref_transaction(
+    root: &Path,
+    operation: &str,
+    verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut command = git_tags_in(root, &["update-ref", "--stdin"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Git could not start a local ref transaction".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Git ref transaction stdout was unavailable".to_owned())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Git ref transaction stderr was unavailable".to_owned())?;
+    let (response_tx, response_rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let result =
+                line.map_err(|_| "Git ref transaction output could not be read".to_owned());
+            let done = result.is_err();
+            if response_tx.send(result).is_err() || done {
+                break;
+            }
+        }
+    });
+    // Drain stderr concurrently so hooks or Git diagnostics cannot fill the pipe and deadlock.
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut sink = Vec::new();
+        let _ = reader.read_to_end(&mut sink);
+    });
+    let deadline = Instant::now() + REF_TRANSACTION_TIMEOUT;
+    let mut prepared = false;
+    let mut commit_sent = false;
+    let mut abort_sent = false;
+    let protocol = (|| {
+        protocol_line(&mut child, "start")?;
+        protocol_response(&mut child, &response_rx, "start: ok", deadline)?;
+        protocol_line(&mut child, "option no-deref")?;
+        protocol_line(&mut child, operation)?;
+        protocol_line(&mut child, "prepare")?;
+        protocol_response(&mut child, &response_rx, "prepare: ok", deadline)?;
+        prepared = true;
+        if let Err(error) = verify() {
+            let _ = protocol_line(&mut child, "abort");
+            abort_sent = true;
+            let _ = protocol_response(&mut child, &response_rx, "abort: ok", deadline);
+            return Err(error);
+        }
+        protocol_line(&mut child, "commit")?;
+        commit_sent = true;
+        protocol_response(&mut child, &response_rx, "commit: ok", deadline)?;
+        Ok(())
+    })();
+
+    if protocol.is_err()
+        && prepared
+        && !commit_sent
+        && !abort_sent
+        && child.try_wait().ok().flatten().is_none()
+    {
+        // If prepare succeeded, abort explicitly; otherwise closing stdin makes Git discard
+        // the transaction. Never remove lockfiles: only the owning Git process may release them.
+        let _ = protocol_line(&mut child, "abort");
+    }
+    if let Some(stdin) = child.stdin.take() {
+        drop(stdin);
+    }
+    let wait_deadline = Instant::now() + REF_TRANSACTION_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() && protocol.is_ok() {
+                    return Err(
+                        "Git reported failure after ref transaction commit; inspect the ref state"
+                            .to_owned(),
+                    );
+                }
+                return protocol;
+            }
+            Ok(None) if Instant::now() < wait_deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(
+                    "Git ref transaction did not exit before its timeout; inspect the ref state"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+}
 
 fn git_tags_in(root: &Path, args: &[&str]) -> Command {
     let mut command = git_in(root, args);
@@ -647,10 +783,6 @@ pub(crate) fn create(
         }
     }
 
-    // `update-ref --no-deref` keeps this mutation on the exact tag ref. Git's
-    // zero-OID CAS rejects a concurrent direct ref. Older Git cannot CAS the
-    // ref's symbolic/direct type; callers therefore refuse a symbolic ref seen
-    // during the final read, and this remaining external type race is documented.
     let tags_now = list(root)?;
     if tags_now
         .tags
@@ -668,25 +800,40 @@ pub(crate) fn create(
         return Err(STALE.to_owned());
     }
     let zero = "0".repeat(object_id.len());
-    let output = execute(
-        git_tags_in(
-            root,
-            &[
-                "update-ref",
-                "--no-deref",
-                &preparation.refname,
-                &object_id,
-                &zero,
-            ],
-        ),
-        Collect::default(),
-    )?
-    .0;
-    if !output.status.success() {
-        return Err(
-            "Git refused to create the tag ref; no existing ref was intentionally replaced"
-                .to_owned(),
-        );
+    let refname = preparation.refname.clone();
+    let transaction = prepared_ref_transaction(
+        root,
+        &format!("update {refname} {object_id} {zero}"),
+        || {
+            if symbolic_target(root, &refname)?.is_some() {
+                return Err(
+                    "The tag ref became symbolic while preparing its transaction".to_owned(),
+                );
+            }
+            if ref_exists(root, &refname)? {
+                return Err("A tag ref appeared while preparing its transaction".to_owned());
+            }
+            Ok(())
+        },
+    );
+    if let Err(error) = transaction {
+        let observed = list(root)?
+            .tags
+            .into_iter()
+            .find(|tag| tag.refname.as_deref() == Some(preparation.refname.as_str()));
+        return Err(match observed {
+            Some(tag) if tag.symbolic_target.is_some() => format!(
+                "{error}; the tag name is now symbolic to {}; no cleanup was attempted",
+                tag.symbolic_target
+                    .as_deref()
+                    .unwrap_or("an unknown target")
+            ),
+            Some(tag) => format!(
+                "{error}; the tag name now points to {}; no cleanup was attempted",
+                tag.ref_object_id.as_deref().unwrap_or("an unknown object")
+            ),
+            None => format!("{error}; the tag ref is absent after the transaction"),
+        });
     }
     let actual = list(root)?
         .tags
@@ -1040,6 +1187,76 @@ pub(crate) fn delete(
     Ok(())
 }
 
+pub(crate) fn publish(
+    root: &Path,
+    remote: &str,
+    refname: &str,
+    expected: &str,
+) -> Result<(), String> {
+    if !refname.starts_with("refs/tags/")
+        || !is_object_id(expected)
+        || remote.is_empty()
+        || remote.starts_with('-')
+        || remote.contains(['\n', '\r', '\0'])
+    {
+        return Err("Invalid tag publication target".to_owned());
+    }
+    let remotes = execute_ok(git_tags_in(root, &["remote"]), Collect::default())?;
+    if !remotes
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .any(|name| name == remote.as_bytes())
+    {
+        return Err("The selected Git remote does not exist".to_owned());
+    }
+    if symbolic_target(root, refname)?.is_some() {
+        return Err("Symbolic tag refs cannot be published".to_owned());
+    }
+    let current = execute(
+        git_tags_in(
+            root,
+            &["rev-parse", "--verify", "--end-of-options", refname],
+        ),
+        Collect::default(),
+    )?
+    .0;
+    if !current.status.success() || stdout_text(&current) != expected {
+        return Err(STALE.to_owned());
+    }
+    let remote_ref = execute(
+        git_tags_in(root, &["ls-remote", "--refs", remote, refname]),
+        Collect::default(),
+    )?
+    .0;
+    if !remote_ref.status.success() {
+        return Err("The remote tag state could not be checked; nothing was published".to_owned());
+    }
+    if !remote_ref.stdout.is_empty() {
+        return Err("The remote already has this tag; force updates are not allowed".to_owned());
+    }
+    let refspec = format!("{refname}:{refname}");
+    let result = execute(
+        git_tags_in(
+            root,
+            &[
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--",
+                remote,
+                &refspec,
+            ],
+        ),
+        Collect::default(),
+    )?
+    .0;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err("Git refused to publish the selected tag. Other tags were not requested".to_owned())
+    }
+}
+
 fn delete_ref(root: &Path, refname: &str, expected: &str) -> Result<(), String> {
     if !refname.starts_with("refs/tags/")
         || refname.contains(['\n', '\r', '\0'])
@@ -1050,16 +1267,25 @@ fn delete_ref(root: &Path, refname: &str, expected: &str) -> Result<(), String> 
     if symbolic_target(root, refname)?.is_some() {
         return Err("The tag ref became symbolic; no ref was deleted".to_owned());
     }
-    let output = execute(
-        git_tags_in(root, &["update-ref", "--no-deref", "-d", refname, expected]),
-        Collect::default(),
-    )?
-    .0;
-    if output.status.success() {
+    let refname_owned = refname.to_owned();
+    let expected_owned = expected.to_owned();
+    prepared_ref_transaction(root, &format!("delete {refname} {expected}"), || {
+        if symbolic_target(root, &refname_owned)?.is_some() {
+            return Err("The tag ref became symbolic while preparing deletion".to_owned());
+        }
+        let actual = execute(
+            git_tags_in(
+                root,
+                &["rev-parse", "--verify", "--end-of-options", &refname_owned],
+            ),
+            Collect::default(),
+        )?
+        .0;
+        if !actual.status.success() || stdout_text(&actual) != expected_owned {
+            return Err("The tag ref changed while preparing deletion".to_owned());
+        }
         Ok(())
-    } else {
-        Err("Tag ref changed or Git refused deletion; nothing else was removed".to_owned())
-    }
+    })
 }
 
 fn fingerprint(root: &Path, data: &str) -> Result<String, String> {
