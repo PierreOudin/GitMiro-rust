@@ -1,0 +1,524 @@
+use super::{
+    Confirmation, CreateRequest, TagMode, create, delete, list, prepare_create, prepare_delete,
+};
+use crate::{Collect, execute_ok};
+use std::process::Command;
+use std::{fs, path::PathBuf};
+
+struct Repo(PathBuf);
+impl Repo {
+    fn new(format: Option<&str>) -> Self {
+        let unique = uuid::Uuid::new_v4();
+        let path = std::env::temp_dir().join(format!("gitmiro-gm102-{unique}"));
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("global.gitconfig"), "").unwrap();
+        let mut args = vec!["init", "--quiet", "--template="];
+        if let Some(format) = format {
+            args.push(if format == "sha256" {
+                "--object-format=sha256"
+            } else {
+                "--object-format=sha1"
+            });
+        }
+        execute_ok(git_in_test(&path, &args), Collect::default()).unwrap();
+        git(&path, &["config", "user.name", "GM-102 Test"]);
+        git(&path, &["config", "user.email", "gm102@example.invalid"]);
+        git(&path, &["config", "tag.gpgSign", "false"]);
+        git(&path, &["config", "tag.forceSignAnnotated", "false"]);
+        fs::write(path.join("file"), "fixture\n").unwrap();
+        git(&path, &["add", "file"]);
+        git(&path, &["commit", "--quiet", "-m", "initial"]);
+        Self(path)
+    }
+    fn commit(&self) -> String {
+        text(&self.0, &["rev-parse", "HEAD"])
+    }
+}
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn git_in_test(path: &std::path::Path, args: &[&str]) -> Command {
+    let mut command = crate::git_command();
+    command
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", path.join("global.gitconfig"));
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
+fn git(path: &std::path::Path, args: &[&str]) {
+    execute_ok(git_in_test(path, args), Collect::default()).unwrap();
+}
+fn text(path: &std::path::Path, args: &[&str]) -> String {
+    crate::stdout_text(&execute_ok(git_in_test(path, args), Collect::default()).unwrap())
+}
+fn request(name: &str, commit_id: &str, mode: TagMode, message: Option<&str>) -> CreateRequest {
+    CreateRequest {
+        name: name.into(),
+        commit_id: commit_id.into(),
+        mode,
+        message: message.map(str::to_owned),
+        sign: false,
+    }
+}
+
+#[test]
+fn lists_lightweight_annotated_nested_tree_and_blob_without_conflating_objects() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let tree = text(&repo.0, &["rev-parse", "HEAD^{tree}"]);
+    let blob = text(&repo.0, &["rev-parse", "HEAD:file"]);
+    git(&repo.0, &["tag", "light", &commit]);
+    git(
+        &repo.0,
+        &[
+            "tag",
+            "--annotate",
+            "--message=annotated body",
+            "annotated",
+            &commit,
+        ],
+    );
+    let mut exact_date = git_in_test(
+        &repo.0,
+        &["tag", "--annotate", "--message=dated", "dated", &commit],
+    );
+    exact_date.env("GIT_COMMITTER_DATE", "@1234567890 +0530");
+    execute_ok(exact_date, Collect::default()).unwrap();
+    let tag_oid = text(&repo.0, &["rev-parse", "refs/tags/annotated"]);
+    git(
+        &repo.0,
+        &["tag", "--annotate", "--message=nested", "nested", &tag_oid],
+    );
+    git(
+        &repo.0,
+        &["tag", "--annotate", "--message=tree", "tree-target", &tree],
+    );
+    git(
+        &repo.0,
+        &["tag", "--annotate", "--message=blob", "blob-target", &blob],
+    );
+    let tags = list(&repo.0).unwrap();
+    let find = |name| {
+        tags.tags
+            .iter()
+            .find(|tag| tag.name.as_deref() == Some(name))
+            .unwrap()
+    };
+    assert_eq!(find("light").mode, Some(TagMode::Lightweight));
+    assert_eq!(find("light").commit_id.as_deref(), Some(commit.as_str()));
+    assert_eq!(
+        find("annotated").tag_object_id.as_deref(),
+        Some(tag_oid.as_str())
+    );
+    assert_eq!(find("annotated").message.as_deref(), Some("annotated body"));
+    assert_eq!(
+        find("dated").tagger.as_deref(),
+        Some("GM-102 Test <gm102@example.invalid>")
+    );
+    assert_eq!(
+        find("dated").tagger_date.as_deref(),
+        Some("1234567890 +0530")
+    );
+    assert_eq!(find("nested").commit_id.as_deref(), Some(commit.as_str()));
+    assert_eq!(find("nested").object_chain.len(), 3);
+    assert_eq!(
+        find("tree-target").target_object_type.as_deref(),
+        Some("tree")
+    );
+    assert_eq!(find("tree-target").commit_id, None);
+    assert_eq!(
+        find("blob-target").target_object_type.as_deref(),
+        Some("blob")
+    );
+    assert_eq!(find("blob-target").commit_id, None);
+}
+
+#[test]
+fn reports_missing_objects_and_symbolic_refs_as_unavailable() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    git(&repo.0, &["tag", "light", &commit]);
+    git(
+        &repo.0,
+        &["symbolic-ref", "refs/tags/symbolic", "refs/tags/light"],
+    );
+    fs::create_dir_all(repo.0.join(".git/refs/tags")).unwrap();
+    fs::write(
+        repo.0.join(".git/refs/tags/missing"),
+        format!("{}\n", "1".repeat(40)),
+    )
+    .unwrap();
+    let tags = list(&repo.0).unwrap();
+    let symbolic = tags
+        .tags
+        .iter()
+        .find(|tag| tag.name.as_deref() == Some("symbolic"))
+        .unwrap();
+    assert!(symbolic.symbolic_target.is_some());
+    assert!(!symbolic.mutable);
+    let missing = tags
+        .tags
+        .iter()
+        .find(|tag| tag.name.as_deref() == Some("missing"))
+        .unwrap();
+    assert!(!missing.resolved);
+    assert!(!missing.mutable);
+    assert!(missing.unavailable_reason.is_some());
+}
+
+#[test]
+fn creates_exact_lightweight_and_annotated_targets_then_deletes_by_ref_oid() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let light = request("release/light", &commit, TagMode::Lightweight, None);
+    let prepared = prepare_create(&repo.0, &light).unwrap();
+    create(&repo.0, &light, &prepared).unwrap();
+    let annotated = request(
+        "release/annotated",
+        &commit,
+        TagMode::Annotated,
+        Some("release note"),
+    );
+    let prepared = prepare_create(&repo.0, &annotated).unwrap();
+    create(&repo.0, &annotated, &prepared).unwrap();
+    let deletion = prepare_delete(&repo.0, "refs/tags/release/annotated").unwrap();
+    assert_ne!(deletion.ref_object_id, commit);
+    delete(
+        &repo.0,
+        &deletion,
+        &Confirmation {
+            token: deletion.token.clone(),
+        },
+    )
+    .unwrap();
+    assert!(
+        list(&repo.0)
+            .unwrap()
+            .tags
+            .iter()
+            .all(|tag| tag.refname.as_deref() != Some("refs/tags/release/annotated"))
+    );
+    assert_eq!(
+        text(&repo.0, &["rev-parse", "refs/tags/release/light"]),
+        commit
+    );
+    let light_deletion = prepare_delete(&repo.0, "refs/tags/release/light").unwrap();
+    assert_eq!(light_deletion.ref_object_id, commit);
+    delete(
+        &repo.0,
+        &light_deletion,
+        &Confirmation {
+            token: light_deletion.token.clone(),
+        },
+    )
+    .unwrap();
+    assert!(list(&repo.0).unwrap().tags.is_empty());
+}
+
+#[test]
+fn creation_uses_the_prepared_commit_even_after_head_moves() {
+    let repo = Repo::new(None);
+    let selected = repo.commit();
+    let request = request("selected", &selected, TagMode::Lightweight, None);
+    let preparation = prepare_create(&repo.0, &request).unwrap();
+    fs::write(repo.0.join("second"), "another commit\n").unwrap();
+    git(&repo.0, &["add", "second"]);
+    git(&repo.0, &["commit", "--quiet", "-m", "second"]);
+    assert_ne!(repo.commit(), selected);
+    create(&repo.0, &request, &preparation).unwrap();
+    assert_eq!(
+        text(&repo.0, &["rev-parse", "refs/tags/selected"]),
+        selected
+    );
+}
+
+#[test]
+fn creation_snapshot_is_bound_to_the_repository_identity() {
+    let first = Repo::new(None);
+    let second = Repo::new(None);
+    let request = request("bound", &first.commit(), TagMode::Lightweight, None);
+    let preparation = prepare_create(&first.0, &request).unwrap();
+    assert!(create(&second.0, &request, &preparation).is_err());
+    assert!(list(&second.0).unwrap().tags.is_empty());
+}
+
+#[test]
+fn concurrent_lightweight_creation_has_one_atomic_winner() {
+    let repo = Repo::new(None);
+    let request = request("racing", &repo.commit(), TagMode::Lightweight, None);
+    let preparation = prepare_create(&repo.0, &request).unwrap();
+    let run = |repo: PathBuf, request: CreateRequest, preparation: super::CreatePreparation| {
+        std::thread::spawn(move || create(&repo, &request, &preparation).is_ok())
+    };
+    let first = run(repo.0.clone(), request.clone(), preparation.clone());
+    let second = run(repo.0.clone(), request, preparation);
+    assert_eq!(
+        first.join().unwrap() as usize + second.join().unwrap() as usize,
+        1
+    );
+    assert_eq!(list(&repo.0).unwrap().tags.len(), 1);
+}
+
+#[test]
+fn lists_and_creates_tags_in_a_sha256_repository() {
+    let repo = Repo::new(Some("sha256"));
+    let commit = repo.commit();
+    assert_eq!(commit.len(), 64);
+    let request = request("sha256/light", &commit, TagMode::Lightweight, None);
+    let preparation = prepare_create(&repo.0, &request).unwrap();
+    create(&repo.0, &request, &preparation).unwrap();
+    let listed = list(&repo.0).unwrap();
+    let tag = listed
+        .tags
+        .iter()
+        .find(|tag| tag.name.as_deref() == Some("sha256/light"))
+        .unwrap();
+    assert_eq!(tag.ref_object_id.as_deref(), Some(commit.as_str()));
+    assert_eq!(tag.commit_id.as_deref(), Some(commit.as_str()));
+}
+
+#[test]
+fn rejects_stale_creation_policy_incompatible_names_and_sha256_length_mismatch() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    assert!(
+        prepare_create(
+            &repo.0,
+            &request("CON", &commit, TagMode::Lightweight, None)
+        )
+        .is_err()
+    );
+    git(&repo.0, &["tag", "CaseName", &commit]);
+    git(&repo.0, &["tag", "namespace/child", &commit]);
+    assert!(
+        prepare_create(
+            &repo.0,
+            &request("casename", &commit, TagMode::Lightweight, None)
+        )
+        .is_err()
+    );
+    assert!(
+        prepare_create(
+            &repo.0,
+            &request("namespace", &commit, TagMode::Lightweight, None)
+        )
+        .is_err()
+    );
+    let tag = request("later", &commit, TagMode::Lightweight, None);
+    let prep = prepare_create(&repo.0, &tag).unwrap();
+    git(&repo.0, &["tag", "later", &commit]);
+    assert!(create(&repo.0, &tag, &prep).is_err());
+    let sha256 = Repo::new(Some("sha256"));
+    let sha1_oid = repo.commit();
+    assert!(
+        prepare_create(
+            &sha256.0,
+            &request("bad", &sha1_oid, TagMode::Lightweight, None)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn stale_delete_does_not_remove_a_moved_ref() {
+    let repo = Repo::new(None);
+    let first = repo.commit();
+    git(&repo.0, &["tag", "moving", &first]);
+    let prep = prepare_delete(&repo.0, "refs/tags/moving").unwrap();
+    git(
+        &repo.0,
+        &[
+            "update-ref",
+            "refs/tags/moving",
+            &text(&repo.0, &["rev-parse", "HEAD^{tree}"]),
+        ],
+    );
+    assert!(
+        delete(
+            &repo.0,
+            &prep,
+            &Confirmation {
+                token: prep.token.clone()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        text(&repo.0, &["cat-file", "-t", "refs/tags/moving"]),
+        "tree"
+    );
+}
+
+#[test]
+fn signature_presence_requires_an_armor_block_and_policy_changes_stale_the_preparation() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    git(
+        &repo.0,
+        &[
+            "tag",
+            "--annotate",
+            "--message=fake marker\n-----BEGIN PGP SIGNATURE-----",
+            "fake",
+            &commit,
+        ],
+    );
+    assert!(
+        !list(&repo.0)
+            .unwrap()
+            .tags
+            .iter()
+            .find(|tag| tag.name.as_deref() == Some("fake"))
+            .unwrap()
+            .signature_present
+    );
+
+    let request = request(
+        "needs-signature",
+        &commit,
+        TagMode::Annotated,
+        Some("signed"),
+    );
+    let preparation = prepare_create(&repo.0, &request).unwrap();
+    git(&repo.0, &["config", "tag.forceSignAnnotated", "true"]);
+    assert!(create(&repo.0, &request, &preparation).is_err());
+    assert!(!repo.0.join(".git/refs/tags/needs-signature").exists());
+}
+
+#[test]
+fn preserves_non_utf8_annotations_as_lossy_display_and_marks_them() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let message = repo.0.join("non-utf8-message");
+    fs::write(
+        &message,
+        [b"valid-prefix-".as_slice(), &[0xff], b"-tail\n".as_slice()].concat(),
+    )
+    .unwrap();
+    git(
+        &repo.0,
+        &[
+            "tag",
+            "--annotate",
+            "--file",
+            message.to_str().unwrap(),
+            "bytes",
+            &commit,
+        ],
+    );
+    let tag = list(&repo.0)
+        .unwrap()
+        .tags
+        .into_iter()
+        .find(|tag| tag.name.as_deref() == Some("bytes"))
+        .unwrap();
+    assert!(tag.message_has_invalid_utf8);
+    assert!(tag.message.as_deref().unwrap().contains('\u{fffd}'));
+}
+
+#[test]
+fn explicit_signing_never_leaves_an_unsigned_tag_when_the_signer_is_missing() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    git(&repo.0, &["config", "gpg.format", "ssh"]);
+    git(
+        &repo.0,
+        &["config", "user.signingkey", "missing-ephemeral-key.pub"],
+    );
+    git(&repo.0, &["config", "tag.gpgSign", "true"]);
+    let request = CreateRequest {
+        name: "must-sign".into(),
+        commit_id: commit,
+        mode: TagMode::Annotated,
+        message: Some("explicitly signed".into()),
+        sign: true,
+    };
+    let prep = prepare_create(&repo.0, &request).unwrap();
+    assert!(prep.signature_required);
+    assert!(create(&repo.0, &request, &prep).is_err());
+    assert!(
+        list(&repo.0)
+            .unwrap()
+            .tags
+            .iter()
+            .all(|tag| tag.name.as_deref() != Some("must-sign"))
+    );
+}
+
+#[test]
+fn force_sign_annotated_still_allows_explicit_lightweight_tags() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    git(&repo.0, &["config", "tag.forceSignAnnotated", "true"]);
+    let impossible = CreateRequest {
+        name: "impossible".into(),
+        commit_id: commit.clone(),
+        mode: TagMode::Lightweight,
+        message: None,
+        sign: true,
+    };
+    assert!(prepare_create(&repo.0, &impossible).is_err());
+    let request = request(
+        "light-under-force-policy",
+        &commit,
+        TagMode::Lightweight,
+        None,
+    );
+    let prep = prepare_create(&repo.0, &request).unwrap();
+    assert!(!prep.signature_required);
+    create(&repo.0, &request, &prep).unwrap();
+}
+
+#[test]
+fn explicitly_signed_ssh_tag_is_reported_as_present_and_verifies_when_tooling_exists() {
+    let repo = Repo::new(None);
+    let key = repo.0.join("signing-key");
+    let generated = Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "gm102@example.invalid",
+            "-f",
+        ])
+        .arg(&key)
+        .output();
+    let Ok(generated) = generated else { return };
+    if !generated.status.success() {
+        return;
+    }
+    let commit = repo.commit();
+    git(&repo.0, &["config", "gpg.format", "ssh"]);
+    let public = key.with_extension("pub");
+    git(
+        &repo.0,
+        &["config", "user.signingkey", public.to_str().unwrap()],
+    );
+    let request = CreateRequest {
+        name: "signed".into(),
+        commit_id: commit,
+        mode: TagMode::Annotated,
+        message: Some("real signature".into()),
+        sign: true,
+    };
+    let prep = prepare_create(&repo.0, &request).unwrap();
+    create(&repo.0, &request, &prep).unwrap();
+    let tag = list(&repo.0)
+        .unwrap()
+        .tags
+        .into_iter()
+        .find(|tag| tag.name.as_deref() == Some("signed"))
+        .unwrap();
+    assert!(tag.signature_present);
+    assert_eq!(tag.message.as_deref(), Some("real signature"));
+}

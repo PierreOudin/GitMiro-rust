@@ -26,6 +26,7 @@ mod push_transport;
 mod remotes;
 mod reveal;
 mod settings;
+mod tags;
 
 const MAX_GIT_STDOUT_BYTES: usize = 512 * 1024;
 const MAX_GIT_STDERR_BYTES: usize = 16 * 1024;
@@ -2645,6 +2646,74 @@ async fn change_remotes<T: Send + 'static>(
     .await
 }
 
+/// Local tag commands. Preparations are read-only; confirmed mutations revalidate under the shared mutation lock.
+#[tauri::command]
+async fn list_tags(state: tauri::State<'_, AppState>, path: String) -> Result<tags::Tags, String> {
+    in_open_repository(state, path, false, "Could not list tags", tags::list).await
+}
+
+#[tauri::command]
+async fn prepare_tag_creation(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    request: tags::CreateRequest,
+) -> Result<tags::CreatePreparation, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not prepare tag creation",
+        move |root| tags::prepare_create(root, &request),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn create_tag_confirmed(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    request: tags::CreateRequest,
+    preparation: tags::CreatePreparation,
+) -> Result<(), String> {
+    let app = state.inner().clone();
+    in_open_repository(state, path, true, "Could not create tag", move |root| {
+        no_fetch_running(&app)?;
+        tags::create(root, &request, &preparation)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn prepare_tag_deletion(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    refname: String,
+) -> Result<tags::DeletePreparation, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not prepare tag deletion",
+        move |root| tags::prepare_delete(root, &refname),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delete_tag_confirmed(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    preparation: tags::DeletePreparation,
+    confirmation: tags::Confirmation,
+) -> Result<(), String> {
+    let app = state.inner().clone();
+    in_open_repository(state, path, true, "Could not delete tag", move |root| {
+        no_fetch_running(&app)?;
+        tags::delete(root, &preparation, &confirmation)
+    })
+    .await
+}
+
 /// Remote changes are refused while a fetch runs: it checked the remotes once and fetches them one by one (GM-93).
 /// Called under the mutation lock, which a fetch also takes to check its request, so neither sees the other half-way.
 fn no_fetch_running(state: &AppState) -> Result<(), String> {
@@ -3046,6 +3115,11 @@ pub fn run() {
             add_remote,
             update_remote,
             remove_remote,
+            list_tags,
+            prepare_tag_creation,
+            create_tag_confirmed,
+            prepare_tag_deletion,
+            delete_tag_confirmed,
             fetch_remotes,
             cancel_fetch,
             pull_preview,
