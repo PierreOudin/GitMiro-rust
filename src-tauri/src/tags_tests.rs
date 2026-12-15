@@ -357,6 +357,144 @@ fn stale_delete_does_not_remove_a_moved_ref() {
 }
 
 #[test]
+fn creation_refuses_a_symbolic_tag_introduced_after_preparation_without_touching_its_target() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let head_ref = text(&repo.0, &["symbolic-ref", "HEAD"]);
+    let request = request("raced", &commit, TagMode::Lightweight, None);
+    let prep = prepare_create(&repo.0, &request).unwrap();
+    git(&repo.0, &["symbolic-ref", "refs/tags/raced", &head_ref]);
+    let branch_before = text(&repo.0, &["rev-parse", &head_ref]);
+    assert!(create(&repo.0, &request, &prep).is_err());
+    assert_eq!(text(&repo.0, &["rev-parse", &head_ref]), branch_before);
+    assert_eq!(
+        text(&repo.0, &["symbolic-ref", "refs/tags/raced"]),
+        head_ref
+    );
+}
+
+#[test]
+fn refuses_symbolic_tag_targets_for_prepare_and_delete() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let head_ref = text(&repo.0, &["symbolic-ref", "HEAD"]);
+    git(
+        &repo.0,
+        &["symbolic-ref", "refs/tags/branch-alias", &head_ref],
+    );
+    git(
+        &repo.0,
+        &["symbolic-ref", "refs/tags/dangling", "refs/heads/missing"],
+    );
+    let tags = list(&repo.0).unwrap();
+    let alias = tags
+        .tags
+        .iter()
+        .find(|tag| tag.refname.as_deref() == Some("refs/tags/branch-alias"))
+        .unwrap();
+    assert!(alias.symbolic_target.is_some());
+    assert!(!alias.mutable);
+    assert!(prepare_delete(&repo.0, "refs/tags/branch-alias").is_err());
+    let light = request("branch-alias", &commit, TagMode::Lightweight, None);
+    assert!(prepare_create(&repo.0, &light).is_err());
+    let dangling = request("dangling", &commit, TagMode::Lightweight, None);
+    assert!(prepare_create(&repo.0, &dangling).is_err());
+    assert_eq!(text(&repo.0, &["rev-parse", &head_ref]), commit);
+}
+
+#[test]
+fn delete_ref_replaced_by_a_symbolic_ref_keeps_the_branch_untouched() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let head_ref = text(&repo.0, &["symbolic-ref", "HEAD"]);
+    git(&repo.0, &["tag", "replace-me", &commit]);
+    let preparation = prepare_delete(&repo.0, "refs/tags/replace-me").unwrap();
+    git(
+        &repo.0,
+        &["update-ref", "-d", "refs/tags/replace-me", &commit],
+    );
+    git(
+        &repo.0,
+        &["symbolic-ref", "refs/tags/replace-me", &head_ref],
+    );
+    assert!(
+        delete(
+            &repo.0,
+            &preparation,
+            &Confirmation {
+                token: preparation.token.clone()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(text(&repo.0, &["rev-parse", &head_ref]), commit);
+    assert_eq!(
+        text(&repo.0, &["symbolic-ref", "refs/tags/replace-me"]),
+        head_ref
+    );
+}
+
+#[test]
+fn replace_refs_do_not_change_tag_object_type_or_target_oid() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    let second = {
+        fs::write(repo.0.join("second"), "another commit\n").unwrap();
+        git(&repo.0, &["add", "second"]);
+        git(&repo.0, &["commit", "--quiet", "-m", "second"]);
+        repo.commit()
+    };
+    git(&repo.0, &["tag", "replace-target", &commit]);
+    git(&repo.0, &["replace", &commit, &second]);
+    let tag = list(&repo.0)
+        .unwrap()
+        .tags
+        .into_iter()
+        .find(|tag| tag.name.as_deref() == Some("replace-target"))
+        .unwrap();
+    assert_eq!(tag.ref_object_id.as_deref(), Some(commit.as_str()));
+    assert_eq!(tag.target_object_type.as_deref(), Some("commit"));
+    assert_eq!(tag.commit_id.as_deref(), Some(commit.as_str()));
+}
+
+#[test]
+fn listing_missing_promisor_tag_objects_does_not_fetch_them() {
+    let promisor = Repo::new(None);
+    fs::write(promisor.0.join("remote-only"), "not in the partial clone\n").unwrap();
+    git(&promisor.0, &["add", "remote-only"]);
+    git(&promisor.0, &["commit", "--quiet", "-m", "remote-only"]);
+    let missing_commit = promisor.commit();
+    let repo = Repo::new(None);
+    git(
+        &repo.0,
+        &["remote", "add", "promisor", promisor.0.to_str().unwrap()],
+    );
+    git(&repo.0, &["config", "extensions.partialClone", "promisor"]);
+    git(&repo.0, &["config", "remote.promisor.promisor", "true"]);
+    git(
+        &repo.0,
+        &["config", "remote.promisor.partialclonefilter", "blob:none"],
+    );
+    let tag_ref = repo.0.join(".git/refs/tags/missing-promisor-object");
+    fs::create_dir_all(tag_ref.parent().unwrap()).unwrap();
+    fs::write(&tag_ref, format!("{missing_commit}\n")).unwrap();
+    let tags = list(&repo.0).unwrap();
+    let tag = tags
+        .tags
+        .iter()
+        .find(|tag| tag.name.as_deref() == Some("missing-promisor-object"))
+        .unwrap();
+    assert!(!tag.resolved);
+    assert_eq!(
+        tag.unavailable_reason.as_deref(),
+        Some("The referenced Git object is missing or unreadable")
+    );
+    let mut no_lazy_fetch = git_in_test(&repo.0, &["cat-file", "-t", &missing_commit]);
+    no_lazy_fetch.env("GIT_NO_LAZY_FETCH", "1");
+    assert!(execute_ok(no_lazy_fetch, Collect::default()).is_err());
+}
+
+#[test]
 fn signature_presence_requires_an_armor_block_and_policy_changes_stale_the_preparation() {
     let repo = Repo::new(None);
     let commit = repo.commit();
@@ -437,7 +575,9 @@ fn explicit_signing_never_leaves_an_unsigned_tag_when_the_signer_is_missing() {
         name: "must-sign".into(),
         commit_id: commit,
         mode: TagMode::Annotated,
-        message: Some("explicitly signed".into()),
+        message: Some(
+            "message with fake armor\n-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----".into(),
+        ),
         sign: true,
     };
     let prep = prepare_create(&repo.0, &request).unwrap();
@@ -449,6 +589,27 @@ fn explicit_signing_never_leaves_an_unsigned_tag_when_the_signer_is_missing() {
             .tags
             .iter()
             .all(|tag| tag.name.as_deref() != Some("must-sign"))
+    );
+}
+
+#[test]
+fn force_sign_policy_alone_refuses_an_unchecked_choice_without_installing_a_ref() {
+    let repo = Repo::new(None);
+    let commit = repo.commit();
+    git(&repo.0, &["config", "tag.forceSignAnnotated", "true"]);
+    git(&repo.0, &["config", "gpg.format", "ssh"]);
+    git(
+        &repo.0,
+        &["config", "user.signingkey", "missing-ephemeral-key.pub"],
+    );
+    let request = request("force-sign", &commit, TagMode::Annotated, Some("message"));
+    assert!(prepare_create(&repo.0, &request).is_err());
+    assert!(
+        list(&repo.0)
+            .unwrap()
+            .tags
+            .iter()
+            .all(|tag| tag.name.as_deref() != Some("force-sign"))
     );
 }
 

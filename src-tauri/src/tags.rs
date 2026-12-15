@@ -5,7 +5,11 @@ use crate::{
     stdout_text,
 };
 use serde::{Deserialize, Serialize};
-use std::{path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +67,7 @@ pub(crate) struct CreatePreparation {
     pub(crate) mode: TagMode,
     pub(crate) signature_required: bool,
     pub(crate) sign: bool,
+    pub(crate) signing_context: String,
     pub(crate) token: String,
 }
 
@@ -88,8 +93,10 @@ const STALE: &str =
 
 fn git_tags_in(root: &Path, args: &[&str]) -> Command {
     let mut command = git_in(root, args);
-    // Missing promisor objects must remain missing during tag refresh/validation.
+    // Missing promisor objects must remain missing; replace refs must not change the object
+    // whose type or OID this command is checking.
     command.env("GIT_NO_LAZY_FETCH", "1");
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command
 }
 
@@ -100,7 +107,7 @@ pub(crate) fn list(root: &Path) -> Result<Tags, String> {
             &[
                 "for-each-ref",
                 "--sort=refname",
-                "--format=%(refname)%00%(objectname)%00%(symref)",
+                "--format=%(refname)%00%(symref)",
                 "refs/tags/",
             ],
         ),
@@ -115,16 +122,19 @@ pub(crate) fn list(root: &Path) -> Result<Tags, String> {
         .split(|byte| *byte == b'\n')
         .filter(|row| !row.is_empty())
     {
-        let fields: Vec<&[u8]> = row.splitn(3, |byte| *byte == 0).collect();
-        if fields.len() != 3 {
+        let fields: Vec<&[u8]> = row.splitn(2, |byte| *byte == 0).collect();
+        if fields.len() != 2 {
             continue;
         }
         let refname = std::str::from_utf8(fields[0]).ok().map(str::to_owned);
-        let ref_id = std::str::from_utf8(fields[1]).ok().map(str::to_owned);
-        let symbolic = std::str::from_utf8(fields[2])
+        let symbolic = std::str::from_utf8(fields[1])
             .ok()
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
+        let ref_id = match (&refname, &symbolic) {
+            (Some(refname), None) => direct_ref_oid(root, refname),
+            _ => None,
+        };
         let name = refname
             .as_deref()
             .and_then(|r| r.strip_prefix("refs/tags/"))
@@ -175,6 +185,10 @@ fn describe(
         unavailable_reason: None,
         object_chain: Vec::new(),
     };
+    if item.symbolic_target.is_some() {
+        item.unavailable_reason = Some("Symbolic tag refs are not supported".to_owned());
+        return item;
+    }
     if item.refname.is_none() || item.name.is_none() {
         item.unavailable_reason =
             Some("The ref name or object id cannot be represented safely".to_owned());
@@ -252,6 +266,23 @@ fn cat_type(root: &Path, oid: &str) -> Option<String> {
     .ok()?
     .0;
     output.status.success().then(|| stdout_text(&output))
+}
+
+fn direct_ref_oid(root: &Path, refname: &str) -> Option<String> {
+    let output = execute(
+        git_tags_in(
+            root,
+            &["rev-parse", "--verify", "--end-of-options", refname],
+        ),
+        Collect::default(),
+    )
+    .ok()?
+    .0;
+    if !output.status.success() {
+        return None;
+    }
+    let oid = stdout_text(&output);
+    is_object_id(&oid).then_some(oid)
 }
 
 fn cat_tag(root: &Path, oid: &str) -> Option<Vec<u8>> {
@@ -343,6 +374,9 @@ pub(crate) fn prepare_create(
 ) -> Result<CreatePreparation, String> {
     validate_create(root, request)?;
     let refname = format!("refs/tags/{}", request.name);
+    if symbolic_target(root, &refname)?.is_some() {
+        return Err("The requested tag name is a symbolic ref and cannot be changed".to_owned());
+    }
     if request.mode == TagMode::Lightweight && request.sign {
         return Err(
             "A lightweight tag cannot carry a signature; choose an annotated tag explicitly"
@@ -372,6 +406,7 @@ pub(crate) fn prepare_create(
         );
     }
     let (force_annotated, sign_only) = signing_policy(root)?;
+    let signing_context = signing_context(root)?;
     let signature_required = sign_only || (force_annotated && request.mode == TagMode::Annotated);
     if signature_required && !request.sign {
         return Err(
@@ -384,7 +419,7 @@ pub(crate) fn prepare_create(
     let tags = list(root)?;
     let repository_id = repository_identity(root)?;
     let data = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         root.display(),
         repository_id,
         refname,
@@ -394,6 +429,7 @@ pub(crate) fn prepare_create(
         request.sign,
         force_annotated,
         sign_only,
+        signing_context,
         tags.token
     );
     Ok(CreatePreparation {
@@ -404,6 +440,7 @@ pub(crate) fn prepare_create(
         mode: request.mode.clone(),
         signature_required,
         sign: request.sign,
+        signing_context,
         token: fingerprint(root, &data)?,
     })
 }
@@ -535,6 +572,22 @@ fn ref_exists(root: &Path, refname: &str) -> Result<bool, String> {
     }
 }
 
+fn symbolic_target(root: &Path, refname: &str) -> Result<Option<String>, String> {
+    let output = execute(
+        git_tags_in(root, &["symbolic-ref", "--quiet", refname]),
+        Collect::default(),
+    )?
+    .0;
+    if output.status.success() {
+        return Ok(Some(stdout_text(&output)));
+    }
+    if output.status.code() == Some(1) {
+        Ok(None)
+    } else {
+        Err("Git could not determine whether the tag ref is symbolic".to_owned())
+    }
+}
+
 pub(crate) fn create(
     root: &Path,
     request: &CreateRequest,
@@ -556,111 +609,350 @@ pub(crate) fn create(
     {
         return Err(STALE.to_owned());
     }
-    let zero = "0".repeat(request.commit_id.len());
-    if request.mode == TagMode::Lightweight {
-        let output = execute(
-            git_tags_in(
-                root,
-                &[
-                    "update-ref",
-                    &preparation.refname,
-                    &request.commit_id,
-                    &zero,
-                ],
-            ),
-            Collect::default(),
-        )?
-        .0;
-        if !output.status.success() {
-            return Err(creation_failure(root, &preparation.refname));
+    let (force_annotated, sign_only) = signing_policy(root)?;
+    let signature_required_now =
+        sign_only || (force_annotated && request.mode == TagMode::Annotated);
+    let current_signing_context = signing_context(root)?;
+    if current_signing_context != preparation.signing_context {
+        return Err(STALE.to_owned());
+    }
+    let required = request.sign || signature_required_now;
+    let object_id = match &request.mode {
+        TagMode::Lightweight => request.commit_id.clone(),
+        TagMode::Annotated => {
+            prepare_annotated_object(root, request, required, &preparation.signing_context)?
         }
-    } else {
-        let mut args = vec!["tag"];
-        if request.sign {
-            args.push("--sign");
-        } else {
-            args.push("--annotate");
+    };
+    if request.mode == TagMode::Annotated {
+        let actual_type = cat_type(root, &object_id);
+        let candidate = describe(
+            root,
+            Some(request.name.clone()),
+            Some(preparation.refname.clone()),
+            Some(object_id.clone()),
+            actual_type,
+            None,
+        );
+        if !candidate.resolved
+            || candidate.mode != Some(TagMode::Annotated)
+            || candidate.target_object_id.as_deref() != Some(&request.commit_id)
+            || (required && !candidate.signature_present)
+        {
+            return Err(if required {
+                "Git did not produce a signed tag object; no tag ref was installed".to_owned()
+            } else {
+                "Git did not produce the requested annotated tag object; no tag ref was installed"
+                    .to_owned()
+            });
         }
-        args.extend([
-            "--file=-",
-            "--",
-            request.name.as_str(),
-            request.commit_id.as_str(),
-        ]);
-        let mut command = git_tags_in(root, &args);
-        command.stdin(std::process::Stdio::piped());
-        let input = request.message.as_deref().unwrap_or_default().as_bytes();
-        let result = execute(
-            command,
-            Collect {
-                input: Some(input),
-                ..Collect::default()
-            },
-        )?;
-        if !result.0.status.success() {
-            return Err(creation_failure(root, &preparation.refname));
-        }
+    }
+
+    // `update-ref --no-deref` keeps this mutation on the exact tag ref. Git's
+    // zero-OID CAS rejects a concurrent direct ref. Older Git cannot CAS the
+    // ref's symbolic/direct type; callers therefore refuse a symbolic ref seen
+    // during the final read, and this remaining external type race is documented.
+    let tags_now = list(root)?;
+    if tags_now
+        .tags
+        .iter()
+        .any(|tag| tag.refname.as_deref() == Some(&preparation.refname))
+        || symbolic_target(root, &preparation.refname)?.is_some()
+    {
+        return Err("A tag ref appeared during preparation; no ref was changed".to_owned());
+    }
+    let latest = prepare_create(root, request).map_err(|_| STALE.to_owned())?;
+    if latest.token != preparation.token
+        || latest.signing_context != preparation.signing_context
+        || latest.signature_required != signature_required_now
+    {
+        return Err(STALE.to_owned());
+    }
+    let zero = "0".repeat(object_id.len());
+    let output = execute(
+        git_tags_in(
+            root,
+            &[
+                "update-ref",
+                "--no-deref",
+                &preparation.refname,
+                &object_id,
+                &zero,
+            ],
+        ),
+        Collect::default(),
+    )?
+    .0;
+    if !output.status.success() {
+        return Err(
+            "Git refused to create the tag ref; no existing ref was intentionally replaced"
+                .to_owned(),
+        );
     }
     let actual = list(root)?
         .tags
         .into_iter()
         .find(|tag| tag.refname.as_deref() == Some(&preparation.refname));
     let Some(actual) = actual else {
-        return Err("Git returned success but the tag ref is absent; state is unknown".to_owned());
-    };
-    let (force_annotated, sign_only) = signing_policy(root)?;
-    let signature_required_now =
-        sign_only || (force_annotated && request.mode == TagMode::Annotated);
-    if !actual.resolved || actual.target_object_id.as_deref() != Some(&request.commit_id) {
         return Err(
-            "The tag ref exists but does not resolve to the requested commit; inspect the tag list"
+            "Git created the tag object but the ref is no longer present; inspect the tag list"
                 .to_owned(),
         );
-    }
-    if (request.sign || signature_required_now) && !actual.signature_present {
-        let cleanup = actual
-            .ref_object_id
-            .as_deref()
-            .is_some_and(|id| delete_ref(root, &preparation.refname, id).is_ok());
-        let remains = list(root)?
-            .tags
-            .into_iter()
-            .find(|tag| tag.refname.as_deref() == Some(&preparation.refname));
-        return Err(match remains {
-            None if cleanup => "Git created an unsigned tag despite the requested signature; the matching ref was removed by OID CAS".to_owned(),
-            Some(tag) => format!("Git created an unsigned tag but cleanup did not remove the ref; it currently points to {}", tag.ref_object_id.as_deref().unwrap_or("an unknown object")),
-            None => "Git created an unsigned tag; ref state after cleanup is unknown".to_owned(),
-        });
-    }
-    if actual.commit_id.as_deref() == Some(&request.commit_id)
-        && (request.mode == TagMode::Lightweight || actual.mode == Some(TagMode::Annotated))
-        && (!preparation.signature_required || actual.signature_present)
+    };
+    if actual.symbolic_target.is_some()
+        || actual.ref_object_id.as_deref() != Some(&object_id)
+        || !actual.resolved
+        || actual.commit_id.as_deref() != Some(&request.commit_id)
+        || actual.mode != Some(request.mode.clone())
+        || (required && !actual.signature_present)
     {
-        Ok(())
-    } else {
-        Err("Git reported creation but the requested tag state could not be confirmed; inspect the tag list".to_owned())
+        return Err("The tag ref changed after installation; no cleanup was attempted. Reload and inspect the tag list".to_owned());
+    }
+    Ok(())
+}
+
+fn signing_config(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut values = Vec::new();
+    for key in [
+        "user.name",
+        "user.email",
+        "user.signingkey",
+        "gpg.format",
+        "gpg.program",
+        "gpg.ssh.program",
+        "gpg.ssh.defaultKeyCommand",
+    ] {
+        let output = execute(
+            git_tags_in(root, &["config", "--null", "--get", key]),
+            Collect::default(),
+        )?
+        .0;
+        if output.status.code() == Some(1) {
+            continue;
+        }
+        if !output.status.success() {
+            return Err("The effective Git signing configuration could not be read".to_owned());
+        }
+        let Some(value) = output.stdout.strip_suffix(&[0]) else {
+            return Err("The effective Git signing configuration is not representable".to_owned());
+        };
+        let value = std::str::from_utf8(value)
+            .map_err(|_| "The effective Git signing configuration is not representable")?;
+        if value.contains(['\n', '\r']) {
+            return Err("The effective Git signing configuration is not representable".to_owned());
+        }
+        values.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(values)
+}
+
+fn signing_context(root: &Path) -> Result<String, String> {
+    let values = signing_config(root)?
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect::<String>();
+    fingerprint(root, &values)
+}
+
+struct ScratchTagRepo(PathBuf);
+impl Drop for ScratchTagRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn creation_failure(root: &Path, refname: &str) -> String {
-    match list(root) {
-        Ok(tags) => match tags
-            .tags
-            .into_iter()
-            .find(|tag| tag.refname.as_deref() == Some(refname))
-        {
-            Some(tag) => format!(
-                "Git reported failure; tag ref currently exists at {}. Reload before continuing",
-                tag.ref_object_id.as_deref().unwrap_or("an unknown object")
+fn prepare_annotated_object(
+    root: &Path,
+    request: &CreateRequest,
+    sign: bool,
+    expected_signing_context: &str,
+) -> Result<String, String> {
+    let actual_config = signing_config(root)?;
+    let context = actual_config
+        .iter()
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect::<String>();
+    if fingerprint(root, &context)? != expected_signing_context {
+        return Err(STALE.to_owned());
+    }
+    let object_format = execute_ok(
+        git_tags_in(root, &["rev-parse", "--show-object-format"]),
+        Collect::default(),
+    )?;
+    let object_format = stdout_text(&object_format);
+    if !matches!(object_format.as_str(), "sha1" | "sha256") {
+        return Err("This repository's object format is not supported for tag creation".to_owned());
+    }
+    let objects = execute_ok(
+        git_tags_in(root, &["rev-parse", "--git-path", "objects"]),
+        Collect::default(),
+    )?;
+    let objects = PathBuf::from(stdout_text(&objects));
+    let objects = if objects.is_absolute() {
+        objects
+    } else {
+        root.join(objects)
+    };
+    let objects = objects
+        .canonicalize()
+        .map_err(|_| "The repository object directory could not be isolated safely".to_owned())?;
+    let objects_text = objects
+        .to_str()
+        .ok_or_else(|| "The repository object directory cannot be represented safely".to_owned())?;
+    if objects_text.contains(['\n', '\r']) {
+        return Err("The repository object directory cannot be represented safely".to_owned());
+    }
+    let scratch_path =
+        std::env::temp_dir().join(format!("gitmiro-tag-object-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&scratch_path).map_err(|_| {
+        "An isolated directory for preparing the tag object could not be created".to_owned()
+    })?;
+    let scratch = ScratchTagRepo(scratch_path.clone());
+    let format_arg = format!("--object-format={object_format}");
+    let scratch_text = scratch_path
+        .to_str()
+        .ok_or_else(|| "The isolated tag directory cannot be represented safely".to_owned())?;
+    let init = execute(
+        git_tags_in(
+            root,
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--template=",
+                &format_arg,
+                scratch_text,
+            ],
+        ),
+        Collect::default(),
+    )?
+    .0;
+    if !init.status.success() {
+        return Err(
+            "Git could not initialize an isolated repository for the tag object".to_owned(),
+        );
+    }
+    let alternates = scratch_path.join("objects").join("info").join("alternates");
+    fs::create_dir_all(alternates.parent().expect("alternates parent"))
+        .map_err(|_| "The isolated tag object store could not be prepared".to_owned())?;
+    fs::write(&alternates, format!("{objects_text}\n"))
+        .map_err(|_| "The isolated tag object store could not be prepared".to_owned())?;
+    let config = scratch_path.join("config");
+    let config_text = config
+        .to_str()
+        .ok_or_else(|| "The isolated tag configuration cannot be represented safely".to_owned())?;
+    for (key, value) in actual_config {
+        let output = execute(
+            git_tags_in(
+                &scratch_path,
+                &[
+                    "config",
+                    "--file",
+                    config_text,
+                    "--replace-all",
+                    &key,
+                    &value,
+                ],
             ),
-            None => {
-                "Git refused tag creation; no tag ref is present at the requested name".to_owned()
-            }
-        },
-        Err(_) => {
-            "Git reported failure and the resulting tag ref state could not be read".to_owned()
+            Collect::default(),
+        )?
+        .0;
+        if !output.status.success() {
+            return Err("The effective Git signing configuration could not be copied to the isolated repository".to_owned());
         }
     }
+    let mode = if sign { "--sign" } else { "--annotate" };
+    let args = [
+        "tag",
+        mode,
+        "--file=-",
+        "--",
+        request.name.as_str(),
+        request.commit_id.as_str(),
+    ];
+    let mut command = crate::git_command();
+    command
+        .arg(format!("--git-dir={scratch_text}"))
+        .args(args)
+        .current_dir(root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let output = execute(
+        command,
+        Collect {
+            input: Some(request.message.as_deref().unwrap_or_default().as_bytes()),
+            ..Collect::default()
+        },
+    )?;
+    if !output.0.status.success() {
+        return Err(if sign {
+            "Git could not produce the required tag signature; no final tag ref was installed"
+                .to_owned()
+        } else {
+            "Git could not prepare the annotated tag object; no final tag ref was installed"
+                .to_owned()
+        });
+    }
+    let prepared = list(&scratch_path)?
+        .tags
+        .into_iter()
+        .find(|tag| tag.refname.as_deref() == Some(&format!("refs/tags/{}", request.name)))
+        .ok_or_else(|| "The isolated tag object could not be read back".to_owned())?;
+    let object_id = prepared
+        .ref_object_id
+        .ok_or_else(|| "The isolated tag object has no direct object id".to_owned())?;
+    let raw = execute_ok(
+        git_tags_in(&scratch_path, &["cat-file", "tag", &object_id]),
+        Collect::default(),
+    )?;
+    if !prepared.resolved
+        || prepared.mode != Some(TagMode::Annotated)
+        || prepared.target_object_id.as_deref() != Some(&request.commit_id)
+        || (sign
+            && (!prepared.signature_present
+                || !signature_appended_after_message(
+                    &raw.stdout,
+                    request.message.as_deref().unwrap_or_default().as_bytes(),
+                )))
+    {
+        return Err(if sign {
+            "Git did not produce the requested signed tag object; no final tag ref was installed"
+                .to_owned()
+        } else {
+            "Git did not produce the requested annotated tag object; no final tag ref was installed"
+                .to_owned()
+        });
+    }
+    let installed = execute(
+        git_tags_in(root, &["hash-object", "-t", "tag", "-w", "--stdin"]),
+        Collect {
+            input: Some(&raw.stdout),
+            ..Collect::default()
+        },
+    )?
+    .0;
+    if !installed.status.success() || stdout_text(&installed) != object_id {
+        return Err("The prepared tag object could not be copied byte-for-byte; no final tag ref was installed".to_owned());
+    }
+    drop(scratch);
+    Ok(object_id)
+}
+
+fn signature_appended_after_message(raw: &[u8], message: &[u8]) -> bool {
+    let Some(header_end) = raw.windows(2).position(|pair| pair == b"\n\n") else {
+        return false;
+    };
+    let body = &raw[header_end + 2..];
+    let Some(offset) = signature_block_offset(body) else {
+        return false;
+    };
+    body.starts_with(message)
+        && offset >= message.len()
+        && body[message.len()..offset]
+            .iter()
+            .all(|byte| *byte == b'\n' || *byte == b'\r')
 }
 
 pub(crate) fn prepare_delete(root: &Path, refname: &str) -> Result<DeletePreparation, String> {
@@ -754,6 +1046,9 @@ fn delete_ref(root: &Path, refname: &str, expected: &str) -> Result<(), String> 
         || !is_object_id(expected)
     {
         return Err("Invalid local tag ref or object id".to_owned());
+    }
+    if symbolic_target(root, refname)?.is_some() {
+        return Err("The tag ref became symbolic; no ref was deleted".to_owned());
     }
     let output = execute(
         git_tags_in(root, &["update-ref", "--no-deref", "-d", refname, expected]),

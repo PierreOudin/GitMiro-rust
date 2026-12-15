@@ -1,0 +1,19 @@
+git version 2.51.0.windows.1
+warning: in the working copy of 'file', LF will be replaced by CRLF the next time Git touches it
+headref=refs/heads/main
+head=a5add624711280b1718502f6bd8ef74de4eda3e0
+OBSERVED concurrent direct create with --no-deref: exit=128 fatal: update_ref failed for ref 'refs/tags/direct': cannot lock ref 'refs/tags/direct': reference already exists
+direct_after=a5add624711280b1718502f6bd8ef74de4eda3e0
+OBSERVED zero-OID create at valid symbolic ref with --no-deref: exit=128 fatal: update_ref failed for ref 'refs/tags/symbolic': cannot lock ref 'refs/tags/symbolic': reference already exists
+symbolic_after_create=refs/heads/main
+branch_after_create=a5add624711280b1718502f6bd8ef74de4eda3e0
+PASS expected-target delete at symbolic ref with --no-deref: exit=0 
+symbolic_after_delete=(absent/direct)
+branch_after_delete=a5add624711280b1718502f6bd8ef74de4eda3e0
+same-ref symref-verify plus delete exit=128: start: ok
+fatal: prepare: multiple updates for ref 'refs/tags/symbolic' not allowed
+symbolic_after_transaction=refs/heads/main
+PASS zero-OID create at dangling symbolic ref with --no-deref: exit=0 
+dangling_after_create=(direct/absent)
+PASS zero-OID delete at dangling symbolic ref with --no-deref: exit=0 
+dangling_after_delete=(absent/direct)
