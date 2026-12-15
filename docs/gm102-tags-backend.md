@@ -58,3 +58,11 @@ Les cinq commandes passent par le contrôle du dépôt ouvert existant. Les muta
 ## Suite GM-103
 
 Réutiliser les DTO et commandes ci-dessus. Afficher `commit_id`/navigation seulement quand présent; distinguer `signature_present` d’une vérification; désactiver les actions sur nom/ref/OID non représentables, cible non résolue ou tag tree/blob selon le besoin UI. Une confirmation de suppression doit envoyer exactement `preparation` et `confirmation.token`. La publication distante doit être une opération séparée portant sur un seul tag explicitement choisi; aucun checkout n’est inclus ici.
+
+## Reprise GM-102 — transaction préparée (2026-12-15)
+
+Une sonde interactive binaire reproductible est ajoutée dans `docs/gm102/probe-prepared-ref-transaction.py`. Le mode binaire est nécessaire sous Windows : le premier essai en mode texte Python a envoyé des retours de ligne traduits et Git a interprété `start` comme une commande invalide; ce résultat ne caractérisait pas le protocole Git. La sonde lit stdout et stderr en parallèle, garde le processus vivant pendant la vérification, et utilise des délais bornés pour ses attentes.
+
+Sous Windows Git 2.51.0 et WSL Git 2.43.0, les sous-scénarios présents dans la sonde réussissent : transaction démarrée, `option no-deref` acceptée, `prepare: ok`, deuxième `git update-ref` bloqué par le verrou, `abort: ok`, ref toujours absente, puis création réussie après abandon (verrou libéré). Journaux : `docs/gm102/prepared-transaction-windows-git-2.51.txt` et `docs/gm102/prepared-transaction-wsl-git-2.43.txt`.
+
+Cette preuve limitée établit l’exclusion d’un second client Git pour la création d’une ref absente avec le backend files utilisé par défaut. Elle ne couvre pas encore les remplacements symboliques, la suppression, les hooks, SHA-256, reftable, les délais/erreurs du helper Rust ni les autres cas prévus par GM-102. Le backend n’a pas encore été modifié; GM-102 reste donc In Review et GM-103 ne doit pas démarrer sur la seule base de cette sonde partielle. Docker reste indisponible dans cet environnement.

@@ -1,0 +1,14 @@
+Reproduction: python3 /mnt/d/WS/GitMiro-rust/docs/gm102/probe-prepared-ref-transaction.py
+Date: 2026-12-15
+Git: git version 2.43.0
+
+start -> start: ok
+option no-deref accepted (no response line on this version)
+prepare -> prepare: ok
+symbolic-ref --quiet --no-recurse refs/tags/prepared-probe -> exit 1
+second git update-ref create while prepared -> exit 128, cannot lock ref (lock file exists)
+abort -> abort: ok
+ref after abort -> absent
+create after abort (lock release) -> exit 0
+
+This is the absent-ref creation / lock-exclusion / abort / lock-release subset only.
