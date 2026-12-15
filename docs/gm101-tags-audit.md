@@ -215,4 +215,3 @@ Journaux complets : `docs/gm101/windows-git-2.51.txt`, `docs/gm101/wsl-git-2.43.
 1. **GM-102 / T5.6.2** : ajouter le module Rust tag spécifique, DTO-listing fidèle, OID/nom guards, snapshot + create/delete CAS, signature CLI avec postconditions, checkout detached safe et tests temporaires cross-platform. Aucun push automatique.
 2. **GM-103 / T5.6.3** : panneau/dialogues accessibles, navigation séparée du checkout, confirmations explicites, affichage d’erreur/signature; préparer l’unique-tag remote workflow à partir du transport GM-98 après dépendance macOS confirmée.
 3. **GM-104 / T5.6.4** : cas limites refs/signatures/remotes, tests Rust/React/E2E Windows et CI, une revue Code + une Ponytail sur SHA final, corriger bloqueurs, puis préparer une seule PR vers `PierreOudin/GitMiro-rust:main` et attendre accord avant merge.
-

@@ -11,7 +11,7 @@ top-level ref target: 3bb6f33389b3bfc07a98dcb988082b544441b940
 recursive commit peel: 4f5e74f28226b4efbafc68da41fd942fb98d2687
 for-each-ref fields (name, ref OID, actual object type, one-level object OID/type):
 refs/tags/annotated	31e7370d4810693ccb3414c87b4f81313def8011	tag	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit
-refs/tags/light	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit		
+refs/tags/light	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit
 refs/tags/nested	3bb6f33389b3bfc07a98dcb988082b544441b940	tag	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit
 PASS: lightweight/annotated distinction and nested recursive peel
 
@@ -45,7 +45,7 @@ PASS: SHA-256 commit and tag object
 
 ## signing policy and ephemeral SSH signing key
 PASS: tag.gpgSign refused creation without the configured SSH key
-PASS: tag.forceSignAnnotated refused missing SSH key: error: Couldn't load public key C:/Users/PiOudi/AppData/Local/Temp/gm101-tags.zBNJJb/no-such-ssh-key.pub: No such file or directory?  error: unable to sign the tag The tag message has been left in .git/TAG_EDITMSG 
+PASS: tag.forceSignAnnotated refused missing SSH key: error: Couldn't load public key C:/Users/PiOudi/AppData/Local/Temp/gm101-tags.zBNJJb/no-such-ssh-key.pub: No such file or directory?  error: unable to sign the tag The tag message has been left in .git/TAG_EDITMSG
 Good "git" signature for gm101@example.invalid with ED25519 key SHA256:IntR5QGQiXp+HmnTQWWvRrvAGAN7iO2MUU764aGk7ww
 PASS: required-signing failure left no ref; isolated SSH key signed and verified
 SKIP: isolated GPG probe not enabled in this environment

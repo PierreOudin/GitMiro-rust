@@ -4,14 +4,14 @@ OS: Linux
 ## lightweight, annotated, recursive peel and raw fields
 hint: You have created a nested tag. The object referred to by your new tag is
 hint: already a tag. If you meant to tag the object that it points to, use:
-hint: 
+hint:
 hint: 	git tag -f nested ff3dfdac390fae5961c48db6874c4ffe3d6f814e^{}
 hint: Disable this message with "git config advice.nestedTag false"
 top-level ref target: 2278ae0a98075acb01c519b48c13467a6f242f62
 recursive commit peel: b299510797190f0a409fef0f25f1aaff7a905caf
 for-each-ref fields (name, ref OID, actual object type, one-level object OID/type):
 refs/tags/annotated	ff3dfdac390fae5961c48db6874c4ffe3d6f814e	tag	b299510797190f0a409fef0f25f1aaff7a905caf	commit
-refs/tags/light	b299510797190f0a409fef0f25f1aaff7a905caf	commit		
+refs/tags/light	b299510797190f0a409fef0f25f1aaff7a905caf	commit
 refs/tags/nested	2278ae0a98075acb01c519b48c13467a6f242f62	tag	ff3dfdac390fae5961c48db6874c4ffe3d6f814e	tag
 PASS: lightweight/annotated distinction and nested recursive peel
 
