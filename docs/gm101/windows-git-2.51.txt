@@ -1,0 +1,63 @@
+Git: git version 2.51.0.windows.1
+OS: MINGW64_NT-10.0-26200
+
+## lightweight, annotated, recursive peel and raw fields
+hint: You have created a nested tag. The object referred to by your new tag is
+hint: already a tag. If you meant to tag the object that it points to, use:
+hint:
+hint: 	git tag -f nested 31e7370d4810693ccb3414c87b4f81313def8011^{}
+hint: Disable this message with "git config set advice.nestedTag false"
+top-level ref target: 3bb6f33389b3bfc07a98dcb988082b544441b940
+recursive commit peel: 4f5e74f28226b4efbafc68da41fd942fb98d2687
+for-each-ref fields (name, ref OID, actual object type, one-level object OID/type):
+refs/tags/annotated	31e7370d4810693ccb3414c87b4f81313def8011	tag	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit
+refs/tags/light	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit		
+refs/tags/nested	3bb6f33389b3bfc07a98dcb988082b544441b940	tag	4f5e74f28226b4efbafc68da41fd942fb98d2687	commit
+PASS: lightweight/annotated distinction and nested recursive peel
+
+## tree/blob targets and non-UTF-8 message
+tree-target peeled type: tree
+blob-target peeled type: blob
+annotation bytes (hex):  6f 62 6a 65 63 74 20 34 66 35 65 37 34 66 32 38 32 32 36 62 34 65 66 62 61 66 63 36 38 64 61 34 31 66 64 39 34 32 66 62 39 38 64 32 36 38 37 0a 74 79 70 65 20 63 6f 6d 6d 69 74 0a 74 61 67 20 6e 6f 6e 75 74 66 38 0a 74 61 67 67 65 72 20 47 4d 2d 31 30 31 20 50 72 6f 62 65 20 3c 67 6d 31 30 31 40 65 78 61 6d 70 6c 65 2e 69 6e 76 61 6c 69 64 3e 20 31 37 39 37 33 33 31 36 33 38 20 2b 30 31 30 30 0a 0a 76 61 6c 69 64 2d 70 72 65 66 69 78 2d ff 2d 69 6e 76 61 6c 69 64 2d 62 79 74 65 0a
+PASS: non-commit targets and raw message bytes retained by Git objects
+
+## name validation, option-like name, collisions and exact missing OID
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo check-ref-format refs/tags/bad name
+NAME-CHECK: Git accepts CON
+NAME-CHECK: Git accepts AUX
+NAME-CHECK: Git accepts NUL
+NAME-CHECK: Git accepts COM1
+NAME-CHECK: Git rejects trailing.
+NAME-CHECK: Git rejects component.lock
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo tag -- -looks-like-option 4f5e74f28226b4efbafc68da41fd942fb98d2687
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo update-ref refs/tags/space-owner/child 4f5e74f28226b4efbafc68da41fd942fb98d2687
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo update-ref refs/tags/space-owner 4f5e74f28226b4efbafc68da41fd942fb98d2687
+OBSERVED: git tag accepted a ref whose object is absent; ref is not resolvable
+PASS: refname validator, -- handling, namespace collision and missing-OID behavior observed
+
+## atomic expected-old deletion and create race
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo update-ref -d refs/tags/cas f31ae14cfc08695d81532e71b2ee06a756173f82
+PASS: stale delete refused; expected-OID delete succeeded; one same-ref creator won
+
+## SHA-256 repository
+OID length: 64; peeled type: commit
+PASS: SHA-256 commit and tag object
+
+## signing policy and ephemeral SSH signing key
+PASS: tag.gpgSign refused creation without the configured SSH key
+PASS: tag.forceSignAnnotated refused missing SSH key: error: Couldn't load public key C:/Users/PiOudi/AppData/Local/Temp/gm101-tags.zBNJJb/no-such-ssh-key.pub: No such file or directory?  error: unable to sign the tag The tag message has been left in .git/TAG_EDITMSG 
+Good "git" signature for gm101@example.invalid with ED25519 key SHA256:IntR5QGQiXp+HmnTQWWvRrvAGAN7iO2MUU764aGk7ww
+PASS: required-signing failure left no ref; isolated SSH key signed and verified
+SKIP: isolated GPG probe not enabled in this environment
+
+## bare remote, exact tag refspec, collision and unrelated refs
+OBSERVED: --force-with-lease=refs/tags/lease-empty: allowed creation while destination ref was absent
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo push --quiet /tmp/gm101-tags.zBNJJb/remote.git refs/tags/collision:refs/tags/collision
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/repo push --quiet --force-with-lease=refs/tags/race-remote: /tmp/gm101-tags.zBNJJb/remote.git refs/tags/race-remote:refs/tags/race-remote
+PASS: single explicit refspec sends tag object; remote collision and simulated pre-push race preserved remote ref
+
+## detached checkout and dirty-worktree collision
+PASS: refused: git -C /tmp/gm101-tags.zBNJJb/checkout checkout --quiet --detach 484c15fadf8ac6f1b480288c7ce698ef0f8c007a
+PASS: checkout detaches HEAD; conflicting local edit makes switch fail safely
+
+PROBE COMPLETE
