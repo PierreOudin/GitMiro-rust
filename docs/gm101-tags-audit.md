@@ -13,7 +13,7 @@
 | Backend Rust existant et garanties réutilisables examinés | Fait | Modules énumérés ci-dessous, baseline `cafedc87…` |
 | Modèle Git, signature, mutations locales et distantes, navigation/checkout analysés | Fait | Sections 3–9 |
 | Sondes Windows Git 2.51 et WSL Git 2.43 exécutées | Fait | `docs/gm101/windows-git-2.51.txt`, `docs/gm101/wsl-git-2.43.txt` |
-| Debian Git 2.39.5 via `rust:1.94-bookworm` | Bloqué par environnement | Docker CLI présent; daemon Linux absent, voir `docs/gm101/docker-debian-git-2.39.5.txt` |
+| Debian Git 2.39.5 via `rust:1.94-bookworm` | Fait après redémarrage Docker Desktop | Sondes complètes PASS; Git observé `2.39.5`; divergence `tag.forceSignAnnotated` reproduite, voir `docs/gm101/docker-debian-git-2.39.5.txt` |
 | GPG avec trousseau éphémère | Fait sous WSL | Même journal WSL; GnuPG 2.4.4 |
 | CI, tests applicatifs, revue Story, PR | Hors périmètre GM-101 | Aucune CI finale, aucune revue globale, aucune PR |
 
@@ -181,7 +181,7 @@ Script reproductible : `docs/gm101/probe-tags.sh`. Il fabrique uniquement des d�
 | --- | --- | --- |
 | Windows 11 / Git for Windows | Git 2.51.0.windows.1; SSH éphémère | PASS: lightweight/annotated/nested, tree/blob, message non UTF-8, SHA-256, noms, OID manquant, create race, CAS delete, SSH sign/verify, remote bare exact refspec/empty lease/collision/race, checkout détaché/collision. `tag.gpgSign` et `tag.forceSignAnnotated` absents SSH sont refusés. |
 | WSL Linux | Git 2.43.0; OpenSSH keygen; GnuPG 2.4.4 | PASS mêmes sondes locales/remotes; SSH sign/verify; GPG isolé sign/verify. Écart: `tag.forceSignAnnotated` avec clé absente sort succès mais `cat-file` trouve objet tag non signé, et stderr contient l’erreur de clé. |
-| Docker Debian | Cible demandée Git 2.39.5, image `rust:1.94-bookworm` | NON EXÉCUTÉ: Docker CLI ne peut joindre `npipe:////./pipe/dockerDesktopLinuxEngine`; daemon Docker Desktop indisponible. Aucun outil installé. |
+| Docker Debian | Git 2.39.5, image `rust:1.94-bookworm` | PASS: sondes GM-101 complètes, SHA-1/SHA-256, SSH éphémère, GPG isolé, CAS, collision, remote bare et checkout. Divergence reproduite: `tag.forceSignAnnotated` avec clé absente retourne 0 et écrit un objet tag non signé. Docker a été démarré, aucun outil ajouté. |
 
 Constats communs reproductibles :
 
@@ -204,11 +204,20 @@ Journaux complets : `docs/gm101/windows-git-2.51.txt`, `docs/gm101/wsl-git-2.43.
 
 ## 11. Limites et suites
 
-- Docker Git 2.39.5 absent; relancer seulement lorsque Docker fonctionne ou dans le runner déjà autorisé, sans installer d’outil. Aucun résultat Debian n’est revendiqué.
+- La compilation Rust dans le conteneur Debian a échoué avant les tests: bibliothèque système GTK/GDK `gdk-3.0` absente (`pkg-config`). Aucun paquet système n’a été installé; les tests Rust y restent non exécutés.
 - La signature GPG n’a été testée que sur WSL Git 2.43/GnuPG 2.4.4 avec clé éphémère; SSH testée Windows et WSL avec clé non protégée. PINENTRY, agent SSH réel, clés protégées, programme GPG absent, timeout, worktree config/includeIf et collisions Windows FS réellement créées restent à couvrir par probes/tests GM-102/104.
 - Checkout sonde couvre dirty tracked collision et HEAD detach; index dirty, untracked, ignored, conflit, opérations Git actives, linked worktree/submodule à tester avant livraison.
 - La validation macOS US5.5 reste nécessaire avant publication distante GM-103; ne pas retoucher GM-84/GM-100.
-- Aucune mutation de code produit, CI finale, revue Story, PR, publication ou merge n’a eu lieu. GM-101 passe seulement à `In Review / Quality Gate Not Started`; GM-85 reste `In Progress / Quality Gate Not Started`.
+- À la clôture de GM-101, les sondes d’audit étaient terminées et aucune revue Story/CI finale n’avait eu lieu. GM-101 est désormais `Done / Quality Gate Passed`; GM-85 reste `In Progress / Quality Gate Not Started`. La PR draft unique GM-102 a été créée ensuite.
+
+## Arbitrages finaux GM-102 (prioritaires sur les recommandations provisoires ci-dessus)
+
+- Liste les tags légers et annotés, conserve l’objet tag, déroule récursivement les tags imbriqués et ne fournit un `commitId` que pour un commit réellement résolu. Tree/blob restent visibles sans action d’historique.
+- Création seulement depuis l’OID complet d’un commit existant, vérifié comme objet `commit`; aucun HEAD implicite. Collision exacte, de casse ou de namespace refuse la création. Aucun remplacement/déplacement automatique.
+- Signature suit les politiques effectives de Git. Si demandée/requise, utiliser explicitement `--sign`, vérifier le bloc réellement produit et refuser le résultat non signé. Aucune conversion silencieuse d’un tag léger, aucun `--no-sign`. Présence du bloc ne signifie ni validité cryptographique ni confiance.
+- Suppression locale uniquement après préparation, avec refname et OID direct figés; CAS `update-ref --no-deref -d`, jamais l’OID pelé. Ref symbolique ou snapshot périmé refusés.
+- Navigation historique et checkout sont séparés. Publication distante et checkout confirmé sont reportés à GM-103; aucun remplacement ou effacement distant.
+- Ces décisions reprennent les arbitrages numérotés 1, 3, 4, 5, 6, 8 et 9; elles précisent le rejet de tout fallback de signature. Les arbitrages 2 et 7 restent des recommandations d’audit hors de GM-102 (tri déterministe, publication par tag sélectionné à GM-103).
 
 ## 12. Prochaines tâches
 
