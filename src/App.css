@@ -1047,6 +1047,12 @@
   contain-intrinsic-size: auto 50px;
 }
 
+.commit-list li.commit-selected {
+  background: var(--surface-hover);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .commit-graph {
   grid-row: 1 / 3;
   width: var(--graph-width);
@@ -1098,6 +1104,20 @@
   color: var(--ink);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.commit-target-button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.commit-target-button:hover,
+.commit-target-button[aria-pressed="true"] {
+  color: var(--accent);
 }
 
 .commit-dimmed .commit-subject {

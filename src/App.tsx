@@ -321,6 +321,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const systemLight = useSystemLight();
   const theme = useMemo(() => resolveTheme(themePreview ?? settings, systemLight), [themePreview, settings, systemLight]);
   const [repository, setRepository] = useState<RepositorySummary | null>(null);
+  const [repositoryEpoch, setRepositoryEpoch] = useState(0);
   const [recentRepositories, setRecentRepositories] = useState(readRecentRepositories);
   const [recentFilter, setRecentFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -328,6 +329,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const [revealError, setRevealError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
+  const [historyTargetCommit, setHistoryTargetCommit] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [changingStatus, setChangingStatus] = useState(false);
   const [selectedDiff, setSelectedDiff] = useState<{ path: string; pathBytes: number[]; group: StatusGroup } | null>(null);
@@ -557,6 +559,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       setActivity(`Opened ${opened.name} on ${opened.branch}`);
       resetHistoryPaging();
       setHistoryFilter("");
+      setHistoryTargetCommit(null);
       statusRefreshRef.current++;
       setStatusError(null);
       setRevealError(null);
@@ -566,6 +569,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
       setIsAmend(false);
       setCommitError(null);
       setIdentityPrompt(null);
+      setRepositoryEpoch((epoch) => epoch + 1);
       setRepository(opened);
       // Branch answers still pending belong to the repository shown before, even when it is this one reopened.
       branchGuard.setRepository(opened.path);
@@ -1038,10 +1042,17 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
   const branchReference = repository?.history_refs.references.find(
     (reference) => referenceKey(reference) === historyFilter,
   );
+  const selectedHistoryCommit = repository?.commits.find((commit) => commit.id === historyTargetCommit) ?? null;
   const reachableCommits = useMemo(() => {
     if (!repository || !historyFilter || !branchReference) return null;
     return reachableCommitIds(repository.commits, branchReference.id);
   }, [repository?.commits, branchReference, historyFilter]);
+
+  useEffect(() => {
+    if (!historyTargetCommit) return;
+    const row = document.getElementById(`history-commit-${historyTargetCommit}`);
+    row?.scrollIntoView({ block: "nearest" });
+  }, [historyTargetCommit, repository?.commits]);
 
   const diffKeys = selectedKeys(lineSelection, fileDiff?.snapshot);
   const diffBody = fileDiff?.patch?.slice(fileDiff.snapshot?.length ?? 0); // the patch without its header
@@ -1552,16 +1563,19 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
               <TagActions
                 path={repository.path}
                 head={repository.history_head}
-                remotes={remotes?.remotes.map((remote) => remote.name) ?? []}
+                refreshKey={`${repositoryEpoch}|${repository.history_refs.references.filter((reference) => reference.kind === "tag").map((reference) => `${reference.name}:${reference.id}`).join("\n")}`}
+                selectedCommit={selectedHistoryCommit}
                 busy={branchBusy || fetching}
-                onNavigate={(refname, commitId) => {
-                  const key = `tag:${refname.replace(/^refs\/tags\//, "")}`;
-                  setHistoryFilter(key);
-                  if (!repository.history_refs.references.some((reference) => referenceKey(reference) === key)) {
-                    setActivity(`Tag target ${commitId.slice(0, 12)} selected; reload the repository history to refresh refs`);
+                onNavigate={(_refname, commitId) => {
+                  setHistoryFilter("");
+                  setHistoryTargetCommit(commitId);
+                  if (repository.commits.some((commit) => commit.id === commitId)) {
+                    setActivity(`Showing tag target commit ${commitId}`);
+                  } else {
+                    setActivity(`Tag target ${commitId} is outside the loaded history; load older commits to find it`);
                   }
                 }}
-                onChanged={() => { void openRepository(repository.path, null); }}
+                onChanged={() => { void reloadRepository(repository.path); }}
               />
             </aside>
             <section className="history-panel" aria-label="Commit history">
@@ -1731,7 +1745,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                     }} style={{ "--graph-width": `${Math.max(40, repository.commits.reduce((widest, { lane }) => Math.max(widest, lane), 0) * GRAPH_LANE_WIDTH + 36)}px` } as CSSProperties}>
                       <ol className="commit-list">
                         {repository.commits.map((commit) => (
-                          <li className={reachableCommits && !reachableCommits.has(commit.id) ? "commit-dimmed" : undefined} key={commit.id}>
+                          <li id={`history-commit-${commit.id}`} aria-current={historyTargetCommit === commit.id ? "true" : undefined} className={[reachableCommits && !reachableCommits.has(commit.id) ? "commit-dimmed" : "", historyTargetCommit === commit.id ? "commit-selected" : ""].filter(Boolean).join(" ") || undefined} key={commit.id}>
                             <CommitGraph commit={commit} colors={theme.graphColors} />
                             <code>{commit.id.slice(0, 7)}</code>
                             <span className="commit-refs">
@@ -1741,7 +1755,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                                 </span>
                               ))}
                             </span>
-                            <span className="commit-subject">{commit.subject}</span>
+                            <button type="button" className="commit-subject commit-target-button" aria-pressed={historyTargetCommit === commit.id} onClick={() => { setHistoryTargetCommit(commit.id); setActivity(`Selected ${commit.id} as the tag target`); }}>{commit.subject}</button>
                             <span className="commit-meta">{commit.author} · {new Date(commit.date).toLocaleString()}</span>
                           </li>
                         ))}

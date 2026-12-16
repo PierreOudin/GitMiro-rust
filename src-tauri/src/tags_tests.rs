@@ -1,6 +1,6 @@
 use super::{
     Confirmation, CreateRequest, TagMode, create, delete, list, prepare_create, prepare_delete,
-    prepared_ref_transaction, publish, symbolic_target,
+    prepared_ref_transaction, symbolic_target,
 };
 use crate::{Collect, execute_ok};
 use std::process::Command;
@@ -683,38 +683,6 @@ fn explicitly_signed_ssh_tag_is_reported_as_present_and_verifies_when_tooling_ex
         .unwrap();
     assert!(tag.signature_present);
     assert_eq!(tag.message.as_deref(), Some("real signature"));
-}
-
-#[test]
-fn publishes_only_the_selected_tag_and_refuses_a_remote_collision() {
-    let repo = Repo::new(None);
-    let remote = repo.0.join("remote.git");
-    git(
-        &repo.0,
-        &["init", "--bare", "--quiet", remote.to_str().unwrap()],
-    );
-    git(
-        &repo.0,
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
-    let commit = repo.commit();
-    git(&repo.0, &["tag", "chosen", &commit]);
-    git(&repo.0, &["tag", "untouched", &commit]);
-    let chosen_oid = text(&repo.0, &["rev-parse", "refs/tags/chosen"]);
-    publish(&repo.0, "origin", "refs/tags/chosen", &chosen_oid).unwrap();
-    let published = text(&repo.0, &["ls-remote", "--refs", "origin"]);
-    assert!(published.contains("refs/tags/chosen"));
-    assert!(!published.contains("refs/tags/untouched"));
-    assert!(publish(&repo.0, "origin", "refs/tags/chosen", &chosen_oid).is_err());
-    assert!(
-        publish(
-            &repo.0,
-            "origin",
-            "refs/tags/untouched",
-            &"0".repeat(chosen_oid.len())
-        )
-        .is_err()
-    );
 }
 
 #[test]
