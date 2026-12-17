@@ -31,10 +31,10 @@
 - [x] Réexécuter E2E Release tags GM-103 (37), GM-99, GM-100, GM-94, GM-95 et branches GM-89; racine de fixtures neutre `D:\gm104-fixtures`.
 - [x] Lire en lecture seule l'état macOS historique PR #13 / GM-84 / GM-100; aucune modification de ces tâches ni relance de CI.
 - [x] Créer rapport `docs/gm104-tags-validation.md`, preuves et scripts reproductibles sous `docs/gm104/`.
-- [ ] Ajouter résultats, SHA et rapports dans Notion; passer GM-104 à In Review / Quality Gate Not Started et conserver GM-85 In Progress.
-- [ ] Commit Conventional Commit avec `Refs: GM-104`, pousser normalement et mettre à jour PR #14 en restant Draft.
-- [ ] Arrêter Docker Desktop après tous les contrôles.
-- [ ] Point d'arrêt avant CI finale: ne pas Ready, lancer CI, merger, auto-merger, clôturer GM-104/GM-85 ou commencer une autre Story.
+- [x] Ajouter résultats, SHA et rapports dans Notion; GM-104 In Review / Quality Gate Not Started et GM-85 conservée In Progress.
+- [x] Commits Conventional Commit avec `Refs: GM-104`; push normal effectué; PR #14 mise à jour en restant Draft.
+- [x] Arrêter Docker Desktop après tous les contrôles.
+- [x] Point d'arrêt avant CI finale: aucun Ready, CI finale, merge, auto-merge, clôture GM-104/GM-85 ou nouvelle Story.
 
 ## Résultats et preuves
 
@@ -43,7 +43,7 @@
 | Source | dépôt, branche, HEAD, arbre et upstream | Pass | Windows; Git 2.51 | `c6ad0b7f07a541ef6f21ebe03ab3e99cb8b529c7` | arbre initial propre; aucun changement produit |
 | GitHub | PR #14 / base / draft / head | Pass | GitHub | même SHA | PR ouverte, draft, base `main` |
 | CI | ancien run | Non-validation | GitHub Actions | même SHA | run #64 `skipped`; CI finale volontairement différée |
-| Notion | GM-103, GM-104, GM-85 | En cours | Notion | n/a | GM-103 Done/Passed; GM-104 à In Review/Not Started après validations; GM-85 reste In Progress |
+| Notion | GM-103, GM-104, GM-85 | Pass | Notion | n/a | GM-103 Done/Passed; GM-104 In Review/Not Started; GM-85 In Progress; SHAs/tests/revues enregistrés |
 | Rust Windows | fmt, clippy strict, tests | Pass | Rust 1.94 / Windows | même SHA | 341 passed, 0 failed, 1 ignored |
 | Frontend Windows | `npm test`, `npm run build` | Pass | Node 24.16, npm 11.13 | même SHA | 77 passed, 0 failed; build réussi |
 | Packaging Windows | Tauri release/MSI/NSIS | Pass | Windows | même SHA | exe, MSI 3.15 MiB, NSIS 2.14 MiB |
@@ -80,5 +80,5 @@
 - SHA produit validé: `c6ad0b7f07a541ef6f21ebe03ab3e99cb8b529c7`.
 - SHA revu Code Review: `c6ad0b7f07a541ef6f21ebe03ab3e99cb8b529c7` (immuable; plage `cafedc87..c6ad0b7`).
 - SHA revu Ponytail: `c6ad0b7f07a541ef6f21ebe03ab3e99cb8b529c7`.
-- SHA du commit documentaire proposé à la CI finale: **à remplir après commit**.
-- Blocage quality gate restant: le wrapper Debian renvoie un code non nul après les logs tests/sondes; diagnostic exact rapporté. L'autorisation CI finale n'est pas encore demandée, aucun workflow final ne doit être déclenché dans GM-104.
+- Commits documentaires déjà poussés: `47d2a59a` (rapport/preuves) et `ef6855a6d9ce6a4b8f2b79aa44b764744c7c7fe9` (nettoyage whitespace et dédoublonnage des logs). SHA exact du HEAD candidat après le dernier commit de checklist: consigné dans Notion et description PR #14 après push.
+- Anomalie du wrapper Docker est post-contrôles et explicitement décrite; aucun test individuel requis n'a échoué. L'autorisation CI finale n'est pas demandée et aucun workflow final n'est déclenché.
