@@ -237,6 +237,24 @@ fn git_tags_in(root: &Path, args: &[&str]) -> Command {
 }
 
 pub(crate) fn list(root: &Path) -> Result<Tags, String> {
+    let tags = read_refs(root, "refs/tags/")?;
+    let token_source = tags
+        .iter()
+        .map(|tag| format!("{:?}", tag))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let token = fingerprint(root, &token_source)?;
+    Ok(Tags { tags, token })
+}
+
+/// GM-103: the tag ref `refname` alone, read as `list` reads it, or `None` when it does not exist.
+pub(crate) fn read_one(root: &Path, refname: &str) -> Result<Option<Tag>, String> {
+    Ok(read_refs(root, refname)?
+        .into_iter()
+        .find(|tag| tag.refname.as_deref() == Some(refname)))
+}
+
+fn read_refs(root: &Path, pattern: &str) -> Result<Vec<Tag>, String> {
     let output = execute_ok(
         git_tags_in(
             root,
@@ -244,7 +262,8 @@ pub(crate) fn list(root: &Path) -> Result<Tags, String> {
                 "for-each-ref",
                 "--sort=refname",
                 "--format=%(refname)%00%(symref)",
-                "refs/tags/",
+                "--",
+                pattern,
             ],
         ),
         Collect {
@@ -277,13 +296,7 @@ pub(crate) fn list(root: &Path) -> Result<Tags, String> {
             .map(str::to_owned);
         tags.push(describe(root, name, refname, ref_id, None, symbolic));
     }
-    let token_source = tags
-        .iter()
-        .map(|tag| format!("{:?}", tag))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let token = fingerprint(root, &token_source)?;
-    Ok(Tags { tags, token })
+    Ok(tags)
 }
 
 fn describe(

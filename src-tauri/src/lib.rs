@@ -2110,17 +2110,22 @@ async fn open_repository(
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         no_repository_switch_running(&state)?;
-        *state
-            .0
-            .pending_push
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = push::Pending::default();
         // summary.path is the root Git reported; reusing it saves a Git spawn.
-        *state
+        let previous = state
             .0
             .open_root
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(summary.path.clone());
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(summary.path.clone());
+        // Re-reading the same repository (a refresh) keeps a pending push or tag publication and its
+        // verification token: each is bound to its root and revalidated before use (GM-103).
+        if previous.as_deref() != Some(summary.path.as_str()) {
+            *state
+                .0
+                .pending_push
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = push::Pending::default();
+        }
         Ok(summary)
     })
     .await
@@ -2828,6 +2833,38 @@ async fn push_local_preview(
     .map_err(|_| push::Issue::unavailable("Could not prepare the push"))?
 }
 
+/// GM-103: local preparation of the publication of the tag `refname` to `remote`, under the same name. Reads the
+/// tag and freezes the push destination; does not contact the remote. The other steps reuse the push commands:
+/// `push_observe_remote`, `push_validate_confirmation`, `push_confirmed` (`typedDestination: null`),
+/// `push_recheck_remote` and `cancel_fetch`, whose server-held snapshot knows it is a tag.
+#[tauri::command]
+async fn tag_publish_preview(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    remote: String,
+    refname: String,
+) -> Result<push::LocalPreview, push::Issue> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _mutation = state
+            .0
+            .mutation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let root = state
+            .open_root(&path)
+            .map_err(|_| push::Issue::SnapshotStale)?;
+        state
+            .0
+            .pending_push
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tag_preview(Path::new(&root), &remote, &refname)
+    })
+    .await
+    .map_err(|_| push::Issue::unavailable("Could not prepare the tag publication"))?
+}
+
 /// Checks a server-held confirmation and, for force-with-lease, the typed branch name.
 #[tauri::command]
 async fn push_validate_confirmation(
@@ -3167,6 +3204,7 @@ pub fn run() {
             cancel_fetch,
             pull_preview,
             push_local_preview,
+            tag_publish_preview,
             push_validate_confirmation,
             push_observe_remote,
             push_confirmed,

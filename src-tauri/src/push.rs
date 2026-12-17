@@ -9,7 +9,7 @@ use crate::{
     branches::UpstreamConfig,
     execute, fetch, git_in, git_output, is_object_id, network_error,
     push_transport::{Config, Scratch, Transport, unsupported_repo_env},
-    remotes,
+    remotes, tags,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -82,6 +82,20 @@ pub(crate) struct Target {
     set_upstream: bool,
     proposed_tracking_ref: Option<String>,
     upstream_unavailable_reason: Option<UpstreamUnavailableReason>,
+    /// GM-103: set for a tag publication only; branch DTOs keep their GM-98 shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<TagSource>,
+}
+
+/// The local tag a publication sends: the direct ref object (the tag object of an
+/// annotated tag, never its peeled commit), under the same name on the remote.
+#[derive(Clone, PartialEq, Serialize)]
+pub(crate) struct TagSource {
+    name: String,
+    mode: tags::TagMode,
+    object_type: String,
+    target_object_type: Option<String>,
+    commit_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -120,12 +134,15 @@ pub(crate) struct GraphAnalysis {
 pub(crate) enum Preparation {
     Confirmable {
         confirmation_token: String,
-        graph: GraphAnalysis,
+        /// `None` for a tag publication, which has no history to prove.
+        graph: Option<GraphAnalysis>,
     },
     SecurityRefusal {
         message: String,
         graph: Option<GraphAnalysis>,
     },
+    /// GM-103: the remote tag already has the exact local object id; nothing to push.
+    AlreadyPublished,
 }
 
 #[derive(Serialize)]
@@ -142,7 +159,7 @@ pub(crate) struct Confirmation {
     #[serde(flatten)]
     target: Target,
     remote_state: RemoteRef,
-    graph: GraphAnalysis,
+    graph: Option<GraphAnalysis>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -293,6 +310,7 @@ impl Intent {
             proposed_tracking_ref,
             upstream_unavailable_reason: (!shares_fetch_destination)
                 .then_some(UpstreamUnavailableReason::FetchDestinationNotShared),
+            tag: None,
         };
         Ok(Self {
             repository,
@@ -304,9 +322,92 @@ impl Intent {
         })
     }
 
+    /// GM-103: publish the local tag `refname` under the same name. No remote
+    /// is contacted; the transport is frozen exactly as for a branch push.
+    fn read_tag(root: &Path, remote: &str, refname: &str) -> Result<Self, Issue> {
+        let refused = || {
+            Issue::refused(
+                "Only a direct local tag that resolves to a readable object can be published",
+            )
+        };
+        let name = refname
+            .strip_prefix("refs/tags/")
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+            .ok_or_else(|| Issue::refused("The tag must be an exact ref under refs/tags/"))?;
+        if !valid_ref(root, refname)? {
+            return Err(Issue::refused(
+                "The tag must be an exact ref under refs/tags/",
+            ));
+        }
+        if !valid_ref(root, &format!("refs/remotes/{remote}/gitmiro-check"))? {
+            return Err(Issue::refused("Invalid push remote name"));
+        }
+        let repository = Repository::read(root).map_err(Issue::refused)?;
+        // Grafts or a shallow boundary change which objects Git packs.
+        repository.check_history().map_err(Issue::refused)?;
+        let tag = tags::read_one(root, refname)
+            .map_err(|_| refused())?
+            .ok_or_else(|| Issue::refused("The local tag does not exist"))?;
+        let (Some(id), Some(object_type), Some(mode), true, None, Some(true)) = (
+            tag.ref_object_id,
+            tag.ref_object_type,
+            tag.mode,
+            tag.resolved,
+            tag.symbolic_target,
+            tag.name.as_deref().map(|tag_name| tag_name == name),
+        ) else {
+            return Err(refused());
+        };
+        if !is_object_id(&id) {
+            return Err(refused());
+        }
+        let config = Config::read(root).map_err(Issue::refused)?;
+        let transport = Transport::capture(root, &repository.common_dir, remote, &config)
+            .map_err(Issue::refused)?;
+        let request = Request {
+            remote: remote.to_owned(),
+            destination: refname.to_owned(),
+            mode: Mode::Normal,
+            set_upstream: false,
+        };
+        let target = Target {
+            source_ref: refname.to_owned(),
+            refspec: format!("{id}:{refname}"),
+            source_id: id,
+            remote: remote.to_owned(),
+            destination: refname.to_owned(),
+            push_url: transport.display_url(),
+            current_upstream: None,
+            mode: Mode::Normal,
+            set_upstream: false,
+            proposed_tracking_ref: None,
+            upstream_unavailable_reason: None,
+            tag: Some(TagSource {
+                name: name.to_owned(),
+                mode,
+                object_type,
+                target_object_type: tag.target_object_type,
+                commit_id: tag.commit_id,
+            }),
+        };
+        Ok(Self {
+            repository,
+            request,
+            target,
+            upstream_config: UpstreamConfig::default(),
+            transport,
+            tracking_ref: None,
+        })
+    }
+
     fn revalidate(&self, root: &Path) -> Result<(), Issue> {
-        let current = Self::read(root, self.request.clone()).map_err(|_| Issue::SnapshotStale)?;
+        let current = match self.target.tag {
+            Some(_) => Self::read_tag(root, &self.request.remote, &self.target.source_ref),
+            None => Self::read(root, self.request.clone()),
+        }
+        .map_err(|_| Issue::SnapshotStale)?;
         if self.repository != current.repository
+            || self.target.tag != current.target.tag
             || self.target.source_ref != current.target.source_ref
             || self.target.source_id != current.target.source_id
             || self.target.current_upstream != current.target.current_upstream
@@ -379,7 +480,7 @@ enum Snapshot {
     Confirmation {
         intent: Arc<Intent>,
         remote: RemoteRef,
-        graph: GraphAnalysis,
+        graph: Option<GraphAnalysis>,
     },
 }
 
@@ -404,8 +505,25 @@ impl Pending {
     }
 
     pub(crate) fn preview(&mut self, root: &Path, request: Request) -> Result<LocalPreview, Issue> {
+        self.prepare(|| Intent::read(root, request))
+    }
+
+    /// GM-103: local preparation of the publication of `refname`; no remote is contacted.
+    pub(crate) fn tag_preview(
+        &mut self,
+        root: &Path,
+        remote: &str,
+        refname: &str,
+    ) -> Result<LocalPreview, Issue> {
+        self.prepare(|| Intent::read_tag(root, remote, refname))
+    }
+
+    fn prepare(
+        &mut self,
+        read: impl FnOnce() -> Result<Intent, Issue>,
+    ) -> Result<LocalPreview, Issue> {
         self.0 = None;
-        let intent = Arc::new(Intent::read(root, request)?);
+        let intent = Arc::new(read()?);
         let target = intent.target.clone();
         let preview_token = self.replace(Snapshot::Preview(intent));
         Ok(LocalPreview {
@@ -452,8 +570,10 @@ impl Pending {
             return Err(Issue::SnapshotStale);
         };
         if intent.revalidate(root).is_err()
-            || analyze_graph(&intent.repository, &intent.target.source_id, remote).as_ref()
-                != Ok(graph)
+            || graph.as_ref().is_some_and(|graph| {
+                analyze_graph(&intent.repository, &intent.target.source_id, remote).as_ref()
+                    != Ok(graph)
+            })
         {
             self.0 = None;
             return Err(Issue::SnapshotStale);
@@ -500,7 +620,28 @@ pub(crate) fn observe(
     pending.get(root, token)?;
     pending.0 = None;
     intent.revalidate(root)?;
-    let preparation =
+    let preparation = if intent.target.tag.is_some() {
+        // Only an observed absence can become a creation; a remote tag is never replaced.
+        match &remote_state {
+            RemoteRef::Absent => Preparation::Confirmable {
+                confirmation_token: pending.replace(Snapshot::Confirmation {
+                    intent: Arc::clone(&intent),
+                    remote: RemoteRef::Absent,
+                    graph: None,
+                }),
+                graph: None,
+            },
+            RemoteRef::Present { id } if *id == intent.target.source_id => {
+                Preparation::AlreadyPublished
+            }
+            RemoteRef::Present { .. } => Preparation::SecurityRefusal {
+                message: "The remote already has a different object under this tag name. GitMiro \
+                          never replaces or deletes a remote tag"
+                    .to_owned(),
+                graph: None,
+            },
+        }
+    } else {
         match analyze_graph(&intent.repository, &intent.target.source_id, &remote_state) {
             Err(message) => Preparation::SecurityRefusal {
                 message,
@@ -523,13 +664,14 @@ pub(crate) fn observe(
                         confirmation_token: pending.replace(Snapshot::Confirmation {
                             intent: Arc::clone(&intent),
                             remote: remote_state.clone(),
-                            graph: graph.clone(),
+                            graph: Some(graph.clone()),
                         }),
-                        graph,
+                        graph: Some(graph),
                     },
                 }
             }
-        };
+        }
+    };
     Ok(RemoteObservation {
         operation_id: operation_id.to_owned(),
         target: intent.target.clone(),

@@ -61,6 +61,7 @@ impl Session {
                 confirmation_token, ..
             } => confirmation_token,
             Preparation::SecurityRefusal { message, .. } => panic!("{message}"),
+            Preparation::AlreadyPublished => panic!("already published"),
         }
     }
 
@@ -879,6 +880,11 @@ fn interrupt_push(
 
 #[test]
 fn http_push_can_be_interrupted_after_the_pack_request_starts() {
+    interrupted_http_push(false);
+}
+
+/// `tag`: publish a new annotated tag (GM-103) instead of the branch.
+fn interrupted_http_push(tag: bool) {
     let repo = TempRepo::new();
     repo.commit_file("file", "base", "base");
     let tmp = TempDir::new("gm98-http-push");
@@ -894,9 +900,13 @@ fn http_push_can_be_interrupted_after_the_pack_request_starts() {
     repo.git(&["remote", "add", "origin", &url]);
     config(&repo, "credential.helper", "");
     let session = Session::default();
-    let preview = session
-        .preview(&repo, request("refs/heads/main", Mode::Normal))
-        .unwrap();
+    let preview = if tag {
+        repo.git(&["tag", "-a", "http-tag", "-m", "over HTTP"]);
+        session.tag_preview(&repo, "origin", "refs/tags/http-tag")
+    } else {
+        session.preview(&repo, request("refs/heads/main", Mode::Normal))
+    }
+    .unwrap();
     let (_, observation) = one_http_response(listener.try_clone().unwrap(), &upload, || {
         session.observe(&repo, &preview.preview_token)
     });
@@ -1336,7 +1346,7 @@ fn observation_and_confirmation_bind_full_snapshot_and_exact_remote_ref() {
     assert!(matches!(observed.remote_state, RemoteRef::Present { id } if id == base));
     let Preparation::Confirmable {
         confirmation_token,
-        graph,
+        graph: Some(graph),
     } = observed.preparation
     else {
         panic!("expected a confirmation")
@@ -1366,7 +1376,7 @@ fn observation_and_confirmation_bind_full_snapshot_and_exact_remote_ref() {
     let absent = session.observe(&repo, &preview.preview_token).unwrap();
     assert!(matches!(absent.remote_state, RemoteRef::Absent));
     assert!(
-        matches!(absent.preparation, Preparation::Confirmable { graph, .. } if graph.outgoing_count == 3 && graph.total_count == 3)
+        matches!(absent.preparation, Preparation::Confirmable { graph: Some(graph), .. } if graph.outgoing_count == 3 && graph.total_count == 3)
     );
     let preview = session
         .preview(&repo, request("refs/heads/absent", Mode::ForceWithLease))
@@ -1416,7 +1426,7 @@ fn force_confirmation_requires_exact_name_and_normal_refuses_divergence() {
     let observed = session.observe(&repo, &force.preview_token).unwrap();
     let Preparation::Confirmable {
         confirmation_token,
-        graph,
+        graph: Some(graph),
     } = observed.preparation
     else {
         panic!("expected a confirmation")
@@ -1497,3 +1507,6 @@ fn graph_analysis_never_fetches_missing_promisor_objects() {
     let pack_dir = repo.path.join(".git/objects/pack");
     assert!(std::fs::read_dir(pack_dir).unwrap().next().is_none());
 }
+
+#[path = "push_tag_tests.rs"]
+mod tag_publication;

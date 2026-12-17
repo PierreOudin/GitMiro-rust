@@ -261,10 +261,13 @@ fn run(
                 previous: report.expected_remote.clone(),
             });
         }
+        // A tag publication changes no local ref (GM-103).
         Outcome::AlreadyUpToDate
         | Outcome::FastForwarded
         | Outcome::Published
-        | Outcome::ForceWithLeaseSucceeded => {
+        | Outcome::ForceWithLeaseSucceeded
+            if intent.target.tag.is_none() =>
+        {
             progress(Phase::UpdatingLocalState);
             let _mutation = context
                 .mutation
@@ -292,6 +295,9 @@ fn classify(output: &Output, report: &PushReport) -> Option<Outcome> {
             "=" if matches!(&report.expected_remote, RemoteRef::Present { id } if id == &report.target.source_id) => {
                 Some(Outcome::AlreadyUpToDate)
             }
+            // GM-103: the tag was observed absent, but another writer sent this
+            // exact object first. Git wrote nothing; the remote holds our OID.
+            "=" if report.target.tag.is_some() => Some(Outcome::AlreadyUpToDate),
             // Git checks equality before checking the lease. In this case
             // another writer already sent this OID, and Git wrote nothing.
             "=" => Some(Outcome::LeaseStale),
@@ -305,7 +311,9 @@ fn classify(output: &Output, report: &PushReport) -> Option<Outcome> {
             _ => None,
         }
     } else if flag == "!" {
-        if summary.starts_with("[rejected] (stale info)") {
+        if summary.starts_with("[rejected] (stale info)")
+            || summary.starts_with("[rejected] (already exists)")
+        {
             Some(Outcome::LeaseStale)
         } else if summary.starts_with("[rejected] (non-fast-forward)")
             || summary.starts_with("[rejected] (fetch first)")
