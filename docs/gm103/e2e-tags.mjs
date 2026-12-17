@@ -51,6 +51,10 @@ async function ev(code) { const result = await cdp("Runtime.evaluate", { express
 async function wait(expr, timeout = 20000) { for (const end = Date.now() + timeout; Date.now() < end; await sleep(100)) { try { if (await ev(`return !!(${expr})`)) return true; } catch {} } return false; }
 const click = selector => ev(`const e=${selector}; if(!e) throw Error('missing target'); e.click(); return true`);
 const byText = (scope, text) => `([...document.querySelectorAll(${JSON.stringify(scope)} )].find(e=>e.textContent.trim().startsWith(${JSON.stringify(text)})))`;
+const escape = async () => {
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+};
 const shot = async name => { await sleep(250); const result = await cdp("Page.captureScreenshot", { format: "png" }); writeFileSync(join(shots, name + ".png"), Buffer.from(result.result.data, "base64")); };
 const results = [];
 const check = (name, ok, detail = "") => { results.push({ name, ok }); console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` -> ${detail}` : ""}`); };
@@ -78,6 +82,9 @@ try {
   await click(byText("dialog[open] button", "Confirm creation"));
   check("local tag created at exact commit", await wait("document.querySelector('.tag-group .reference-name')?.textContent==='gm103-local'") && git(ours, "rev-parse", "refs/tags/gm103-local") === baseId);
   check("tag creation has no remote ref effects", git(bare, "for-each-ref", "--format=%(refname)", "refs/tags") === "");
+  // The repository reload that follows creation resets the tag panel when it lands: wait for it before going on.
+  await wait(`document.getElementById('history-commit-${baseId}')?.textContent.includes('gm103-local')`);
+  await wait("[...document.querySelectorAll('.tag-group .reference-name')].some(e=>e.textContent==='gm103-local')");
 
   await click(byText(".tag-group .reference-item", "gm103-local")); await wait("document.querySelector('dialog[open] #tag-detail-title')");
   await click(byText("dialog[open] button", "Show commit in history"));
@@ -105,7 +112,7 @@ try {
   check("signature refusal leaves no tag", gitMaybe(ours, "show-ref", "--verify", "refs/tags/gm103-signature-policy").status !== 0);
   git(ours, "config", "--unset", "tag.gpgSign");
   await shot("gm103-tags-results");
-  await ev("document.querySelector('dialog[open]')?.close()");
+  await ev(`${byText("dialog[open] button", "Cancel")}?.click()`); await wait("!document.querySelector('dialog[open]')");
 
   // GM-103 detached tag checkout.
   const refsOf = () => git(ours, "for-each-ref", "--format=%(refname) %(objectname)");
@@ -113,10 +120,16 @@ try {
   const refsBefore = refsOf();
   const openRelease = async () => {
     await wait("[...document.querySelectorAll('.tag-group button')].some(b=>b.textContent.includes('New tag')&&!b.disabled)");
+    await wait(`!!${byText(".tag-group .reference-item", "gm103-release")}`);
     await click(byText(".tag-group .reference-item", "gm103-release")); return wait("document.querySelector('dialog[open] #tag-detail-title')");
   };
   const review = async () => { await click("document.getElementById('tag-checkout')"); return wait("document.querySelector('dialog[open] #tag-checkout-title')"); };
   const dialogText = () => ev("return document.querySelector('dialog[open]')?.textContent??''");
+  // Back out through the dialog's own buttons (a native close() would leave the React state open).
+  const closeDialog = async () => {
+    if (await ev("return !!document.getElementById('tag-checkout-confirm')")) await click(byText("dialog[open] button", "Cancel"));
+    await click(byText("dialog[open] button", "Close")); return wait("!document.querySelector('dialog[open]')");
+  };
   const confirmDisabled = () => ev("return document.getElementById('tag-checkout-confirm')?.disabled ?? null");
 
   await openRelease();
@@ -137,26 +150,30 @@ try {
   check("checkout: Cancel closes the review without mutation", await wait("!document.querySelector('dialog[open] #tag-checkout-title')") && onMain() && refsOf() === refsBefore);
   await review();
   await wait("document.activeElement?.textContent.trim()==='Cancel'");
-  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  check("checkout: Escape closes the dialog without mutation", await wait("!document.querySelector('dialog[open]')") && onMain() && refsOf() === refsBefore);
+  // The app's Escape presses the dialog's Cancel: first the review's, then the details' Close.
+  await escape();
+  check("checkout: Escape cancels the review without mutation", await wait("!document.querySelector('dialog[open] #tag-checkout-title') && !!document.querySelector('dialog[open] #tag-detail-title')") && onMain() && refsOf() === refsBefore);
+  await wait("document.activeElement?.textContent.trim()==='Close'");
+  await escape();
+  check("checkout: a second Escape closes the tag dialog without mutation", await wait("!document.querySelector('dialog[open]')") && onMain() && refsOf() === refsBefore);
 
   writeFileSync(join(ours, "base.txt"), "dirty\n");
   await openRelease(); await review();
   const blocked = await dialogText();
   check("checkout: a dirty worktree is refused before confirmation", blocked.includes("Cannot check out") && blocked.includes("changed tracked file") && (await confirmDisabled()) === true && onMain(), blocked);
   await shot("gm103-checkout-dirty");
-  await ev("document.querySelector('dialog[open]')?.close()");
+  await closeDialog();
   writeFileSync(join(ours, "base.txt"), "second\n");
 
   // A tag moved after the review: the prepared snapshot is stale, nothing changes, a new review is needed.
   await openRelease(); await review();
   git(ours, "tag", "-f", "-a", "-m", "moved", "gm103-release", baseId);
   await click("document.getElementById('tag-checkout-confirm')");
-  await wait("document.querySelector('dialog[open] .error-message')");
-  const stale = await ev("return document.querySelector('dialog[open] .error-message')?.textContent??''");
+  // The refused checkout refreshes the refs, which may reset the dialog: the error stays in the dialog or the tag panel.
+  await wait("[...document.querySelectorAll('.tag-group .error-message')].some(e=>e.textContent.includes('Tag checkout failed'))");
+  const stale = await ev("return [...document.querySelectorAll('.tag-group .error-message')].map(e=>e.textContent).join(' | ')");
   check("checkout: a tag moved after review is refused and needs a new review", stale.includes("prepare the checkout again") && !(await ev("return !!document.getElementById('tag-checkout-confirm')")) && onMain(), stale);
-  await ev("document.querySelector('dialog[open]')?.close()");
+  if (await ev("return !!document.querySelector('dialog[open]')")) await closeDialog();
   git(ours, "tag", "-f", "-a", "-m", "GM-103 release", "gm103-release", releaseId);
   const refsReady = refsOf();
 
@@ -166,7 +183,9 @@ try {
   await click(byText(".tag-group button", "Reload")); await openRelease(); await review();
   check("checkout: confirmation is enabled on a clean prepared snapshot", (await confirmDisabled()) === false);
   await click("document.getElementById('tag-checkout-confirm')");
-  const done = await wait("document.querySelector('.tag-group [role=status]')?.textContent.includes('Checked out tag gm103-release')");
+  // The tag was rewritten outside the app above, so the refresh after the checkout may reset the tag panel's notice:
+  // the title bar's activity line carries the same outcome.
+  const done = await wait("document.querySelector('.tag-group [role=status]')?.textContent.includes('Checked out tag gm103-release') || document.querySelector('.titlebar [role=status]')?.textContent.includes('HEAD is detached at tag gm103-release')");
   const detached = gitMaybe(ours, "symbolic-ref", "-q", "HEAD").status !== 0 && git(ours, "rev-parse", "HEAD") === releaseId;
   check("checkout: confirmed checkout detaches HEAD on the exact tag commit", done && detached, git(ours, "rev-parse", "HEAD"));
   check("checkout: untracked and ignored files and every ref are preserved",
