@@ -1,0 +1,47 @@
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+PASS release app opens isolated fixture
+PASS sync panel shows branch and last-fetch caveat
+PASS opening Pull performs no fetch or local mutation
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+PASS D4 requires reconfirmation after remote advances -> Pull · fast-forward onlyLocal branchmain · 237f709f2887Remote / upstreamorigin / refs/heads/mainEffective fetch URLhttp://127.0.0.1:65490/remote.gitTracking ref (last fetch)refs/remotes/origin/main · 17af82478834Local relation (last fetch)0 ahead / 1 behindIncoming commits1 total17af82478834 Remote changeUntracked files0Ahead/behind and incoming commits reflect the last fetch. Pull will fetch the current upstream after you confirm.Remote branch advanced since the preview.Fetch: fetchedorigin/HEAD: 237f709f2887 → 17af82478834origin/main: 237f709f2887 → 17af82478834Local integration: needs_confirmation; branch main 237f709f2887 → unknownIncoming at fetched OID: 1 total17af82478834 Remote changerefs/remotes/origin/main now holds 17af82478834d1f22a5b297e3ae23a26e8fd6083, not the commit you confirmed: review the 1 incoming commit(s) and confirm again. GitMiro did not change the branch, the index or the working treeCancelThe remote branch changed after the first preview. Review the new OID and incoming commits, then confirm this exact fetched commit. GitMiro will not fetch again.Confirm updated upstream
+PASS new upstream OID is shown
+PASS reconfirmed pull fast-forwards to the observed remote OID -> local=17af82478834d1f22a5b297e3ae23a26e8fd6083 remote=17af82478834d1f22a5b297e3ae23a26e8fd6083
+PASS push preview is local and destination not yet observed -> Push branchRemoteChoose a remote…originRemote branch under refs/heads/Normal pushForce-with-lease… Configure upstream after a successful push (optional)Local sourcerefs/heads/main 6c7bf9c48d12Push URLhttp://127.0.0.1:65490/…Remote destination / refspecrefs/heads/main · 6c7bf9c48d12df450ba4cf3f8c2aa8cd79516275:refs/heads/mainCurrent upstreamrefs/remotes/origin/mainCancelObserve remote…
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+PASS confirmed push updates only the selected remote branch -> remote=6c7bf9c48d12df450ba4cf3f8c2aa8cd79516275 local=6c7bf9c48d12df450ba4cf3f8c2aa8cd79516275
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+PASS force-with-lease lists endangered commits and exact destination -> Force push with leaseRemote destinationorigin / refs/heads/mainPush URLhttp://127.0.0.1:65490/…Exact refspec68148d5ed7e499774dce983c3dbbbc23499e6382:refs/heads/mainSource OID68148d5ed7e4Observed remote OIDc2263fd90fd21 outgoing commit(s). Remote is not an ancestor of source.1 commit(s) will no longer be reachable from this remote branch:c2263fd90fd2History rewrite warning: the lease expects c2263fd90fd29b86f72788a3c31c7ca071362b8f.Type exactly main to confirmCancelValidate confirmation
+PASS force confirmation remains disabled for incorrect text
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+git-http GET /remote.git/info/refs?service=git-receive-pack
+PASS stale lease is refused without retry or remote rewrite -> remote=b14f88da0a1b4d7b037bafee7ac728ca56d87f89
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http POST /remote.git/git-upload-pack
+git-http GET /remote.git/info/refs?service=git-upload-pack
+git-http POST /remote.git/git-upload-pack
+PASS fresh lease preview lists commits removed from remote reachability -> Force push with leaseRemote destinationorigin / refs/heads/mainPush URLhttp://127.0.0.1:65490/…Exact refspec68148d5ed7e499774dce983c3dbbbc23499e6382:refs/heads/mainSource OID68148d5ed7e4Observed remote OIDb14f88da0a1b1 outgoing commit(s). Remote is not an ancestor of source.2 commit(s) will no longer be reachable from this remote branch:b14f88da0a1bc2263fd90fd2History rewrite warning: the lease expects b14f88da0a1b4d7b037bafee7ac728ca56d87f89.Type exactly main to confirmCancelValidate confirmation
+git-http GET /remote.git/info/refs?service=git-receive-pack
+git-http POST /remote.git/git-receive-pack
+PASS explicit force-with-lease rewrites only the selected remote branch -> remote=68148d5ed7e499774dce983c3dbbbc23499e6382 source=68148d5ed7e499774dce983c3dbbbc23499e6382
+PASS no credentials or raw fixture paths exposed in rendered dialogs
+E2E screenshots written to the supplied output directory
+14/14 passed; temporary fixture

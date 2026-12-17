@@ -6,13 +6,13 @@ direct_after=29cfde0b50216e08de9e76929f6dba117746f461
 OBSERVED zero-OID create at valid symbolic ref with --no-deref: exit=128 fatal: update_ref failed for ref 'refs/tags/symbolic': cannot lock ref 'refs/tags/symbolic': reference already exists
 symbolic_after_create=refs/heads/master
 branch_after_create=29cfde0b50216e08de9e76929f6dba117746f461
-PASS expected-target delete at symbolic ref with --no-deref: exit=0 
+PASS expected-target delete at symbolic ref with --no-deref: exit=0
 symbolic_after_delete=(absent/direct)
 branch_after_delete=29cfde0b50216e08de9e76929f6dba117746f461
 same-ref symref-verify plus delete exit=128: start: ok
 fatal: unknown command: symref-verify refs/tags/symbolic refs/heads/master
 symbolic_after_transaction=refs/heads/master
-PASS zero-OID create at dangling symbolic ref with --no-deref: exit=0 
+PASS zero-OID create at dangling symbolic ref with --no-deref: exit=0
 dangling_after_create=(direct/absent)
-PASS zero-OID delete at dangling symbolic ref with --no-deref: exit=0 
+PASS zero-OID delete at dangling symbolic ref with --no-deref: exit=0
 dangling_after_delete=(absent/direct)

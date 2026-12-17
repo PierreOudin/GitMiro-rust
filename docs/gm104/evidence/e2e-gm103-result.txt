@@ -1,0 +1,190 @@
+PASS creation starts from selected history commit -> target=f06ab5e443579057696c851b2ebbae378428b30e
+PASS creation policy is shown before mutation
+PASS local tag created at exact commit
+PASS tag creation has no remote ref effects
+PASS navigation selects exact commit without checking out
+PASS deletion preparation appears before confirmation -> Delete this local tag? Its target commit and other refs will remain unchanged.gm103-local · f06ab5e443579057696c851b2ebbae378428b30e · lightweight · f06ab5e443579057696c851b2ebbae378428b30e
+PASS delete preview focuses Cancel and shows direct OID -> focus=Keep tag
+PASS confirmed delete removes only selected local ref
+PASS required signature policy refuses unsigned preparation -> The effective Git signature policy requires a signed annotated tag
+PASS signature refusal leaves no tag
+PASS checkout: navigation to the tag commit leaves HEAD on main
+PASS checkout: review shows tag, exact commit, current branch and detached HEAD without mutation -> gm103-releaseType: annotated · Direct OID: da0d9e81fa3c1d77b4d21077f722692b9d137c2a · Tag object OID: da0d9e81fa3c1d77b4d21077f722692b9d137c2aDirect target: commit c21ab35a9ad42a999617da0de6d37bc4d0af8547Final commit: c21ab35a9ad42a999617da0de6d37bc4d0af8547Tagger: GM-103 <gm103@example.invalid> · 1797514610 +0100GM-103 releaseShow commit in historyPublish tag…Checkout tag…Check out tag gm103-release?Tag: gm103-release (refs/tags/gm103-release, annotated)Target commit: GM-103 basec21ab35a9ad42a999617da0de6d37bc4d0af8547Current HEAD: branch main at f06ab5e443579057696c851b2ebbae378428b30eHEAD will be detached at this exact commit. No branch is created or moved; untracked and ignored files are kept.CancelConfirm checkout
+PASS checkout: review focuses Cancel -> focus=Cancel
+PASS checkout: Cancel closes the review without mutation
+PASS checkout: Escape cancels the review without mutation
+PASS checkout: a second Escape closes the tag dialog without mutation
+PASS checkout: a dirty worktree is refused before confirmation -> gm103-releaseType: annotated · Direct OID: da0d9e81fa3c1d77b4d21077f722692b9d137c2a · Tag object OID: da0d9e81fa3c1d77b4d21077f722692b9d137c2aDirect target: commit c21ab35a9ad42a999617da0de6d37bc4d0af8547Final commit: c21ab35a9ad42a999617da0de6d37bc4d0af8547Tagger: GM-103 <gm103@example.invalid> · 1797514610 +0100GM-103 releaseShow commit in historyPublish tag…Checkout tag…Check out tag gm103-release?Tag: gm103-release (refs/tags/gm103-release, annotated)Target commit: GM-103 basec21ab35a9ad42a999617da0de6d37bc4d0af8547Current HEAD: branch main at f06ab5e443579057696c851b2ebbae378428b30eHEAD will be detached at this exact commit. No branch is created or moved; untracked and ignored files are kept.Cannot check out: The index or working tree has 1 changed tracked file(s): commit or discard them first. Nothing was changedCancelConfirm checkout
+PASS checkout: a tag moved after review is refused and needs a new review -> Tag checkout failed: The tag, HEAD, index or working tree changed since the checkout was prepared. Nothing was changed; prepare the checkout again Review the tag and prepare the checkout again.
+PASS checkout: confirmation is enabled on a clean prepared snapshot
+PASS checkout: confirmed checkout detaches HEAD on the exact tag commit -> c21ab35a9ad42a999617da0de6d37bc4d0af8547
+PASS checkout: untracked and ignored files and every ref are preserved
+PASS checkout: the UI shows the detached HEAD and the tag commit as HEAD
+PASS refresh: after a fetch the tag list and history show a tag created meanwhile; remote tags are not fetched -> Fetched all 2 remotes.origin fetchedorigin/HEAD: f06ab5e → e6759d0origin/main: f06ab5e → e6759d0loopback fetchedloopback/main: created at e6759d0Dismiss | tags: gm103-collide,gm103-external,gm103-light,gm103-release,gm103-signed,gm103-stale
+PASS refresh: after a pull the history shows the new commit and the tag list drops a tag deleted meanwhile -> pulled=true head=e6759d04defffa8a07a2c57de077b5fa1c20c1e0 expected=e6759d04defffa8a07a2c57de077b5fa1c20c1e0 tags= row=e6759d0loopback/mainmainorigin/HEADorigin/mainGM-103 remote commitGM-103 · 12/17/2026, 2:37:24 PM
+PASS publish: opening the panel selects no remote and contacts no server
+PASS publish: local preparation shows tag, type, direct OID, masked URL, remote ref and refspec without contacting the server -> Publish tag gm103-lightRemoteChoose a remote…originloopbackTaggm103-light · lightweight (commit object)Direct object IDf06ab5e443579057696c851b2ebbae378428b30eCommitf06ab5e443579057696c851b2ebbae378428b30eRemote / push URLloopback · http://***@127.0.0.1:59953/…Remote ref / refspecrefs/tags/gm103-light · f06ab5e443579057696c851b2ebbae378428b30e:refs/tags/gm103-lightRemote statenot observed yetCreates refs/tags/gm103-light only if it is still absent on the remote (empty lease). A remote tag is never replaced or deleted, and no branch or other tag is sent.CancelObserve remote…
+PASS publish: Cancel before observation closes the panel and changes nothing
+PASS publish: explicit observation reads the frozen destination and finds the tag absent -> GET /remote.git/info/refs?service=git-upload-pack | POST /remote.git/git-upload-pack
+PASS publish: the confirmation focuses Cancel and offers no force
+PASS publish: Escape cancels the confirmation without pushing
+PASS publish: the lightweight tag is created with its exact OID and no other remote or local ref changes -> refs/heads/main e6759d04defffa8a07a2c57de077b5fa1c20c1e0
+refs/tags/gm103-collide e93d8070050ff939548dd4ab9e278603521bc799
+refs/tags/gm103-light f06ab5e443579057696c851b2ebbae378428b30e
+refs/tags/gm103-remote-only c21ab35a9ad42a999617da0de6d37bc4d0af8547
+PASS publish: the UI reports the result and keeps the tag list and history decorations
+PASS publish: the signed annotated tag object arrives byte for byte and its signature verifies on the remote
+PASS publish: an identical remote tag is reported as already published, without a confirmation or push
+PASS publish: a different remote tag object for the same commit is refused, never replaced -> Publish tag gm103-collideRemoteChoose a remote…originloopbackTaggm103-collide · annotated (tag object)Direct object ID03b7fc9c1fa8f15f0a24bdab1e37762fec3466c0Commitc21ab35a9ad42a999617da0de6d37bc4d0af8547Remote / push URLloopback · http://***@127.0.0.1:59953/…Remote ref / refspecrefs/tags/gm103-collide · 03b7fc9c1fa8f15f0a24bdab1e37762fec3466c0:refs/tags/gm103-collideRemote statepresent at e93d8070050ff939548dd4ab9e278603521bc799Creates refs/tags/gm103-collide only if it is still absent on the remote (empty lease). A remote tag is never replaced or deleted, and no branch or other tag is sent.Publication refused: The remote already has a different object under this tag name. GitMiro never replaces or deletes a remote tag.Close
+PASS publish: a confirmation made stale by a moved tag is refused and nothing is pushed -> Tag publication refused before any push: The tag, the remote configuration or the repository changed since it was prepared (snapshot stale). Nothing was pushed. Prepare the publication again.
+PASS publish: no credential or Windows user name in the DOM
+[
+  {
+    "name": "creation starts from selected history commit",
+    "ok": true
+  },
+  {
+    "name": "creation policy is shown before mutation",
+    "ok": true
+  },
+  {
+    "name": "local tag created at exact commit",
+    "ok": true
+  },
+  {
+    "name": "tag creation has no remote ref effects",
+    "ok": true
+  },
+  {
+    "name": "navigation selects exact commit without checking out",
+    "ok": true
+  },
+  {
+    "name": "deletion preparation appears before confirmation",
+    "ok": true
+  },
+  {
+    "name": "delete preview focuses Cancel and shows direct OID",
+    "ok": true
+  },
+  {
+    "name": "confirmed delete removes only selected local ref",
+    "ok": true
+  },
+  {
+    "name": "required signature policy refuses unsigned preparation",
+    "ok": true
+  },
+  {
+    "name": "signature refusal leaves no tag",
+    "ok": true
+  },
+  {
+    "name": "checkout: navigation to the tag commit leaves HEAD on main",
+    "ok": true
+  },
+  {
+    "name": "checkout: review shows tag, exact commit, current branch and detached HEAD without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: review focuses Cancel",
+    "ok": true
+  },
+  {
+    "name": "checkout: Cancel closes the review without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: Escape cancels the review without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: a second Escape closes the tag dialog without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: a dirty worktree is refused before confirmation",
+    "ok": true
+  },
+  {
+    "name": "checkout: a tag moved after review is refused and needs a new review",
+    "ok": true
+  },
+  {
+    "name": "checkout: confirmation is enabled on a clean prepared snapshot",
+    "ok": true
+  },
+  {
+    "name": "checkout: confirmed checkout detaches HEAD on the exact tag commit",
+    "ok": true
+  },
+  {
+    "name": "checkout: untracked and ignored files and every ref are preserved",
+    "ok": true
+  },
+  {
+    "name": "checkout: the UI shows the detached HEAD and the tag commit as HEAD",
+    "ok": true
+  },
+  {
+    "name": "refresh: after a fetch the tag list and history show a tag created meanwhile; remote tags are not fetched",
+    "ok": true
+  },
+  {
+    "name": "refresh: after a pull the history shows the new commit and the tag list drops a tag deleted meanwhile",
+    "ok": true
+  },
+  {
+    "name": "publish: opening the panel selects no remote and contacts no server",
+    "ok": true
+  },
+  {
+    "name": "publish: local preparation shows tag, type, direct OID, masked URL, remote ref and refspec without contacting the server",
+    "ok": true
+  },
+  {
+    "name": "publish: Cancel before observation closes the panel and changes nothing",
+    "ok": true
+  },
+  {
+    "name": "publish: explicit observation reads the frozen destination and finds the tag absent",
+    "ok": true
+  },
+  {
+    "name": "publish: the confirmation focuses Cancel and offers no force",
+    "ok": true
+  },
+  {
+    "name": "publish: Escape cancels the confirmation without pushing",
+    "ok": true
+  },
+  {
+    "name": "publish: the lightweight tag is created with its exact OID and no other remote or local ref changes",
+    "ok": true
+  },
+  {
+    "name": "publish: the UI reports the result and keeps the tag list and history decorations",
+    "ok": true
+  },
+  {
+    "name": "publish: the signed annotated tag object arrives byte for byte and its signature verifies on the remote",
+    "ok": true
+  },
+  {
+    "name": "publish: an identical remote tag is reported as already published, without a confirmation or push",
+    "ok": true
+  },
+  {
+    "name": "publish: a different remote tag object for the same commit is refused, never replaced",
+    "ok": true
+  },
+  {
+    "name": "publish: a confirmation made stale by a moved tag is refused and nothing is pushed",
+    "ok": true
+  },
+  {
+    "name": "publish: no credential or Windows user name in the DOM",
+    "ok": true
+  }
+]

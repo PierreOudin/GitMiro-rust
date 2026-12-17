@@ -1,0 +1,93 @@
+work directory: <neutral-fixture>
+DevTools port: 62460
+PASS  repository opens and the HEAD of the branch list is shown
+PASS  HEAD attached: branch and commit  -> On main at 965fda7
+PASS  main: current, 1 ahead 0 behind  -> current,↑1 ↓0
+PASS  gone upstream marked gone  -> gone
+PASS  unmappable upstream settings marked
+PASS  branch of the linked worktree marked
+PASS  origin/HEAD shows its symbolic target
+PASS  no upstream: no in-sync mark
+PASS  click on topic selects it and shows its details
+PASS  details: commit and no upstream
+PASS  selection changed nothing
+PASS  gone details: no longer exists, ahead/behind unknown
+PASS  unmapped details show the raw settings
+PASS  worktree branch: Switch, Rename and Delete disabled with the reason
+PASS  origin/HEAD: no action at all
+PASS  selections changed nothing
+PASS  Enter opens the confirmation on Cancel
+PASS  dialog explains the switch and the carried changes
+PASS  dialog is labelled and described
+PASS  opening the dialog changed nothing
+PASS  Escape cancels, focus back on Switch to, nothing changed
+PASS  Tab reaches Switch branch
+PASS  switched to topic
+PASS  unstaged change carried
+PASS  page reloaded: label, HEAD line, current badge
+PASS  focus returns to the selected branch (its Switch to is now disabled)  -> topiccurrent
+PASS  conflict confirmation opens
+PASS  conflicting switch refused in the dialog  -> Could not switch branches: error: Your local changes to the following files would be overwritten by checkout:
+	shared.txt
+Please commit your changes or stash them before you switch branches.
+Aborting. Nothing was changed
+PASS  refusal: HEAD, refs, index and files unchanged
+PASS  focus on Reload after the refusal
+PASS  switch to main opens
+PASS  stale confirmation refused  -> The repository changed since the branches were shown (HEAD, index or working tree). Nothing was changed; reload the branches and try again
+PASS  stale refusal changed nothing
+PASS  no automatic retry: confirm disabled until Reload
+PASS  Reload reads the branches again
+PASS  new confirmation switches to main with the latest bytes carried
+PASS  switch to topic opens
+PASS  busy: progress shown in the dialog
+PASS  busy: Cancel and confirm disabled
+PASS  busy: Escape does not close the dialog
+PASS  busy: second confirm click ignored
+PASS  partial failure reported in the dialog  -> Switched to 'topic', but Git reported an error afterwards: Switched to branch 'topic'
+hook failed
+PASS  message says the switch happened  -> Switched to 'topic', but Git reported an error afterwards: Switched to branch 'topic'
+hook failed
+PASS  HEAD did move to topic
+PASS  page reloaded after the error: label and current badge on topic
+PASS  Reload after the partial switch: topic is now current, nothing to confirm
+PASS  amend ticked before the branch action
+PASS  New branch opens from HEAD
+PASS  created and switched, once
+PASS  no error from the second click
+PASS  amend unticked after the branch action
+PASS  double click opens the create-from-remote confirmation
+PASS  local name proposed
+PASS  feature/x created, current, tracking origin/feature/x
+PASS  rename opens on created
+PASS  renamed
+PASS  selection follows the new name
+PASS  delete merged opens
+PASS  delete dialog: name, commit, upstream, local only, safety rules  -> Branch merged at a2e32cb. Upstream: none.Only the local branch and its settings are deleted; no remote branch is changed.GitMiro deletes it only if every one of its commits is also on another local branch, a tag or a remote-tracking branch, and Git agrees that it is merged (into its upstream, else into HEAD). Otherwise nothing is deleted and the reason is shown. There is no forced delete.Refused, with nothing changed, if the repository changes before you confirm.
+PASS  merged deleted
+PASS  delete unique opens
+PASS  unique refused: its commit would be lost  -> 'unique' holds 1 commit(s) that no other branch, tag or remote-tracking branch holds: deleting it would leave them only in the reflog. Merge or push them first. Nothing was changed
+PASS  refused delete changed nothing
+PASS  branch deleted outside: the dialog says it no longer exists, nothing to confirm
+PASS  rename unique opens
+PASS  branch moved after the dialog opened: refused  -> 'unique' moved since it was shown. Nothing was changed; reload the branches and try again
+PASS  moved refusal changed nothing
+PASS  set upstream opens on renamed
+PASS  targets exclude origin/HEAD and itself  -> Choose a branch,origin/feature/x,origin/main,conflict,feature/x,gone,main,unique,unmapped,wtbranch
+PASS  upstream set  -> branch.renamed.remote origin
+branch.renamed.merge refs/heads/main
+PASS  remove upstream opens
+PASS  upstream removed
+PASS  remove unmappable settings opens with the raw settings
+PASS  unmappable settings removed
+PASS  F6 leaves the sidebar and Shift+F6 returns to the selected branch  -> history-panel / renamed
+PASS  linked worktree untouched
+PASS  reopened detached repository
+PASS  HEAD detached shows the commit
+PASS  no branch marked current
+PASS  unborn repository opens
+PASS  HEAD unborn shows the name, no commit
+PASS  New branch disabled with its reason
+PASS  the other repository's branches are gone
+
+83/83 passed

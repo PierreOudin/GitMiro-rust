@@ -1,0 +1,1 @@
+git version 2.39.5: push reached push.git; ls-remote of expanded URL reached other.git
