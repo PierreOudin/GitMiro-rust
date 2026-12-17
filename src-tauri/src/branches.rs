@@ -45,7 +45,7 @@ pub(crate) enum Head {
 }
 
 impl Head {
-    fn token(&self) -> String {
+    pub(crate) fn token(&self) -> String {
         match self {
             Head::Attached { refname, id, .. } => format!("attached {refname} {id}"),
             Head::Detached { id } => format!("detached {id}"),
@@ -112,7 +112,7 @@ pub(crate) struct State {
     /// Untracked files (ignored ones are not counted).
     pub(crate) untracked: usize,
     /// Why the working tree could not be fingerprinted: every mutation is then refused.
-    unverifiable: Option<String>,
+    pub(crate) unverifiable: Option<String>,
     /// Every `branch.<name>.*` setting by branch name, also for a name no branch has (left by a failed rename or
     /// delete): what a rename or delete must move or remove, whatever the key.
     config: HashMap<String, Vec<Setting>>,
@@ -179,7 +179,7 @@ fn upstream_config(settings: &[Setting]) -> UpstreamConfig {
 
 impl State {
     /// Reads as `before` did, fingerprint included.
-    fn same_as(&self, before: &State) -> bool {
+    pub(crate) fn same_as(&self, before: &State) -> bool {
         self.unverifiable.is_none() && self.branches.token == before.branches.token
     }
 }
@@ -610,7 +610,7 @@ pub(crate) fn refusal(root: &Path, state: &State) -> Result<(), String> {
 }
 
 /// Refuses leaving a detached HEAD whose commits no branch, tag or remote-tracking ref keeps (only the reflog would).
-fn check_leaving(root: &Path, head: &Head, target: &str) -> Result<(), String> {
+pub(crate) fn check_leaving(root: &Path, head: &Head, target: &str) -> Result<(), String> {
     let Head::Detached { id } = head else {
         return Ok(());
     };

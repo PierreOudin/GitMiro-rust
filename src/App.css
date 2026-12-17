@@ -1300,6 +1300,18 @@
   margin: 0 0 8px;
 }
 
+/* GM-103: the detached tag checkout review inside the tag dialog. */
+.tag-checkout-review {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.tag-checkout-review h3 {
+  margin: 0 0 8px;
+  font-size: 1em;
+}
+
 /* GM-94: remotes and fetch in the sidebar and their dialogs. */
 .remotes-group > .branch-actions {
   margin-bottom: 8px;

@@ -2714,6 +2714,47 @@ async fn delete_tag_confirmed(
     .await
 }
 
+/// GM-103: read-only preparation of a detached checkout of the tag `refname`'s commit.
+#[tauri::command]
+async fn prepare_tag_checkout(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    refname: String,
+) -> Result<tags::CheckoutPreparation, String> {
+    in_open_repository(
+        state,
+        path,
+        false,
+        "Could not prepare the tag checkout",
+        move |root| tags::prepare_checkout(root, &refname),
+    )
+    .await
+}
+
+/// GM-103: checks out the prepared commit as a detached HEAD once everything still reads as prepared. Under the
+/// mutation lock, refused while a fetch, pull or push runs.
+#[tauri::command]
+async fn checkout_tag_confirmed(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    preparation: tags::CheckoutPreparation,
+    confirmation: tags::Confirmation,
+) -> Result<RepositorySummary, String> {
+    let app = state.inner().clone();
+    in_open_repository(
+        state,
+        path,
+        true,
+        "Could not check out the tag",
+        move |root| {
+            no_fetch_running(&app)?;
+            tags::checkout(root, &preparation, &confirmation)?;
+            repository_summary(root)
+        },
+    )
+    .await
+}
+
 /// Remote changes are refused while a fetch runs: it checked the remotes once and fetches them one by one (GM-93).
 /// Called under the mutation lock, which a fetch also takes to check its request, so neither sees the other half-way.
 fn no_fetch_running(state: &AppState) -> Result<(), String> {
@@ -3120,6 +3161,8 @@ pub fn run() {
             create_tag_confirmed,
             prepare_tag_deletion,
             delete_tag_confirmed,
+            prepare_tag_checkout,
+            checkout_tag_confirmed,
             fetch_remotes,
             cancel_fetch,
             pull_preview,
@@ -4377,6 +4420,26 @@ mod regression_tests {
         );
         drop(push);
         assert!(no_repository_switch_running(&state).is_ok());
+    }
+
+    /// GM-103: `checkout_tag_confirmed` runs `no_pull_running` (in `in_open_repository`) then `no_fetch_running`.
+    #[test]
+    fn tag_checkout_is_refused_while_a_fetch_pull_or_push_runs() {
+        let state = AppState::default();
+        let guards = |state: &AppState| {
+            crate::no_pull_running(state).and_then(|()| crate::no_fetch_running(state))
+        };
+        assert!(guards(&state).is_ok());
+        let fetch = state.0.fetches.start("fetch-op").unwrap();
+        assert!(guards(&state).unwrap_err().contains("fetch is running"));
+        drop(fetch);
+        let pull = state.0.fetches.start_pull("pull-op").unwrap();
+        assert!(guards(&state).unwrap_err().contains("pull is running"));
+        drop(pull);
+        let push = state.0.fetches.start_push("push-op").unwrap();
+        assert!(guards(&state).unwrap_err().contains("push is running"));
+        drop(push);
+        assert!(guards(&state).is_ok());
     }
 
     #[test]

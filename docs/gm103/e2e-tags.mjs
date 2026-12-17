@@ -1,4 +1,4 @@
-// Partial GM-103 Windows E2E for local tag UI. Run against a real Tauri Release executable.
+// GM-103 Windows E2E for the local tag UI and the detached tag checkout. Run against a real Tauri Release executable.
 // Repositories and WebView2 profile live in an isolated temporary folder. CDP uses loopback; Git operations are local.
 // Usage: node docs/gm103/e2e-tags.mjs <release-exe> <shotsDir>
 import { spawn, execFileSync, spawnSync } from "node:child_process";
@@ -27,6 +27,10 @@ for (const repo of [seed]) for (const [k, v] of [["user.name", "GM-103"], ["user
 writeFileSync(join(seed, "base.txt"), "base\n"); git(seed, "add", "."); git(seed, "commit", "-q", "-m", "GM-103 base");
 git(work, "clone", "-q", "--bare", seed, bare); git(work, "clone", "-q", bare, ours); git(work, "clone", "-q", bare, other);
 for (const repo of [ours, other]) for (const [k, v] of [["user.name", "GM-103"], ["user.email", "gm103@example.invalid"], ["commit.gpgsign", "false"]]) git(repo, "config", k, v);
+// GM-103 checkout fixture: `gm103-release` (annotated) on the first commit, HEAD on main one commit later.
+const releaseId = git(ours, "rev-parse", "HEAD");
+writeFileSync(join(ours, "base.txt"), "second\n"); git(ours, "commit", "-q", "-am", "GM-103 second");
+git(ours, "tag", "-a", "-m", "GM-103 release", "gm103-release", releaseId);
 const baseId = git(ours, "rev-parse", "HEAD");
 
 const port = await new Promise(resolve => { const s = import("node:net").then(({ createServer }) => { const x = createServer().listen(0, "127.0.0.1", () => { const p = x.address().port; x.close(() => resolve(p)); }); }); });
@@ -89,7 +93,7 @@ try {
   const deleteFocus = await ev("return document.activeElement?.textContent.trim()??''");
   check("delete preview focuses Cancel and shows direct OID", deleteFocus === "Keep tag" && (await ev("return document.querySelector('dialog[open] [role=alert]').textContent")).includes(baseId), `focus=${deleteFocus}`);
   await click(byText("dialog[open] button", "Confirm delete"));
-  check("confirmed delete removes only selected local ref", await wait("!document.querySelector('.tag-group .reference-name')") && gitMaybe(ours, "show-ref", "--verify", "refs/tags/gm103-local").status !== 0);
+  check("confirmed delete removes only selected local ref", await wait("![...document.querySelectorAll('.tag-group .reference-name')].some(e=>e.textContent==='gm103-local')") && git(ours, "rev-parse", "refs/tags/gm103-release^{commit}") === releaseId && gitMaybe(ours, "show-ref", "--verify", "refs/tags/gm103-local").status !== 0);
 
   await wait("[...document.querySelectorAll('.tag-group button')].some(b=>b.textContent.includes('New tag')&&!b.disabled)");
   await ev("document.querySelector('.commit-target-button')?.click()"); await click(byText(".tag-group button", "New tag")); await wait("document.querySelector('dialog[open] #tag-create-title')");
@@ -101,6 +105,78 @@ try {
   check("signature refusal leaves no tag", gitMaybe(ours, "show-ref", "--verify", "refs/tags/gm103-signature-policy").status !== 0);
   git(ours, "config", "--unset", "tag.gpgSign");
   await shot("gm103-tags-results");
+  await ev("document.querySelector('dialog[open]')?.close()");
+
+  // GM-103 detached tag checkout.
+  const refsOf = () => git(ours, "for-each-ref", "--format=%(refname) %(objectname)");
+  const onMain = () => gitMaybe(ours, "symbolic-ref", "-q", "HEAD").stdout.trim() === "refs/heads/main" && git(ours, "rev-parse", "HEAD") === baseId;
+  const refsBefore = refsOf();
+  const openRelease = async () => {
+    await wait("[...document.querySelectorAll('.tag-group button')].some(b=>b.textContent.includes('New tag')&&!b.disabled)");
+    await click(byText(".tag-group .reference-item", "gm103-release")); return wait("document.querySelector('dialog[open] #tag-detail-title')");
+  };
+  const review = async () => { await click("document.getElementById('tag-checkout')"); return wait("document.querySelector('dialog[open] #tag-checkout-title')"); };
+  const dialogText = () => ev("return document.querySelector('dialog[open]')?.textContent??''");
+  const confirmDisabled = () => ev("return document.getElementById('tag-checkout-confirm')?.disabled ?? null");
+
+  await openRelease();
+  await click(byText("dialog[open] button", "Show commit in history"));
+  check("checkout: navigation to the tag commit leaves HEAD on main", await wait(`document.getElementById('history-commit-${releaseId}')?.getAttribute('aria-current')==='true'`) && onMain());
+
+  await openRelease();
+  const opened = await review();
+  const text = await dialogText();
+  await wait("document.activeElement?.textContent.trim()==='Cancel'");
+  const focus = await ev("return document.activeElement?.textContent.trim()??''");
+  check("checkout: review shows tag, exact commit, current branch and detached HEAD without mutation",
+    opened && text.includes("gm103-release") && text.includes(releaseId) && text.includes(`branch main at ${baseId}`) && text.includes("HEAD will be detached")
+      && (await confirmDisabled()) === false && onMain() && refsOf() === refsBefore, text);
+  check("checkout: review focuses Cancel", focus === "Cancel", `focus=${focus}`);
+  await shot("gm103-checkout-review");
+  await click(byText("dialog[open] button", "Cancel"));
+  check("checkout: Cancel closes the review without mutation", await wait("!document.querySelector('dialog[open] #tag-checkout-title')") && onMain() && refsOf() === refsBefore);
+  await review();
+  await wait("document.activeElement?.textContent.trim()==='Cancel'");
+  await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  check("checkout: Escape closes the dialog without mutation", await wait("!document.querySelector('dialog[open]')") && onMain() && refsOf() === refsBefore);
+
+  writeFileSync(join(ours, "base.txt"), "dirty\n");
+  await openRelease(); await review();
+  const blocked = await dialogText();
+  check("checkout: a dirty worktree is refused before confirmation", blocked.includes("Cannot check out") && blocked.includes("changed tracked file") && (await confirmDisabled()) === true && onMain(), blocked);
+  await shot("gm103-checkout-dirty");
+  await ev("document.querySelector('dialog[open]')?.close()");
+  writeFileSync(join(ours, "base.txt"), "second\n");
+
+  // A tag moved after the review: the prepared snapshot is stale, nothing changes, a new review is needed.
+  await openRelease(); await review();
+  git(ours, "tag", "-f", "-a", "-m", "moved", "gm103-release", baseId);
+  await click("document.getElementById('tag-checkout-confirm')");
+  await wait("document.querySelector('dialog[open] .error-message')");
+  const stale = await ev("return document.querySelector('dialog[open] .error-message')?.textContent??''");
+  check("checkout: a tag moved after review is refused and needs a new review", stale.includes("prepare the checkout again") && !(await ev("return !!document.getElementById('tag-checkout-confirm')")) && onMain(), stale);
+  await ev("document.querySelector('dialog[open]')?.close()");
+  git(ours, "tag", "-f", "-a", "-m", "GM-103 release", "gm103-release", releaseId);
+  const refsReady = refsOf();
+
+  writeFileSync(join(ours, "keep-untracked.txt"), "untracked\n");
+  writeFileSync(join(ours, ".git", "info", "exclude"), "keep-ignored.txt\n");
+  writeFileSync(join(ours, "keep-ignored.txt"), "ignored\n");
+  await click(byText(".tag-group button", "Reload")); await openRelease(); await review();
+  check("checkout: confirmation is enabled on a clean prepared snapshot", (await confirmDisabled()) === false);
+  await click("document.getElementById('tag-checkout-confirm')");
+  const done = await wait("document.querySelector('.tag-group [role=status]')?.textContent.includes('Checked out tag gm103-release')");
+  const detached = gitMaybe(ours, "symbolic-ref", "-q", "HEAD").status !== 0 && git(ours, "rev-parse", "HEAD") === releaseId;
+  check("checkout: confirmed checkout detaches HEAD on the exact tag commit", done && detached, git(ours, "rev-parse", "HEAD"));
+  check("checkout: untracked and ignored files and every ref are preserved",
+    refsOf() === refsReady && git(ours, "status", "--porcelain", "--untracked-files=no") === ""
+      && git(ours, "show", "HEAD:base.txt") === "base" && gitMaybe(ours, "cat-file", "-p", "HEAD:keep-untracked.txt").status !== 0
+      && execFileSync("cmd", ["/c", "type", join(ours, "keep-untracked.txt")], { encoding: "utf8" }).trim() === "untracked"
+      && execFileSync("cmd", ["/c", "type", join(ours, "keep-ignored.txt")], { encoding: "utf8" }).trim() === "ignored");
+  check("checkout: the UI shows the detached HEAD and the tag commit as HEAD", await wait(`document.body.innerText.includes('Detached HEAD at ${releaseId.slice(0, 7)}')`)
+    && await wait(`!!document.getElementById('history-commit-${releaseId}')`));
+  await shot("gm103-checkout-detached");
 } catch (error) { console.error(error); results.push({ name: "driver error", ok: false }); }
 finally { await finish(); }
 console.log(JSON.stringify(results, null, 2));

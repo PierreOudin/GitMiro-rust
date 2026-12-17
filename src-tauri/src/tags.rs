@@ -1218,6 +1218,316 @@ fn delete_ref(root: &Path, refname: &str, expected: &str) -> Result<(), String> 
     })
 }
 
+/// GM-103: what the detached tag checkout dialog shows and the confirmation sends back. Only `repository`,
+/// `repository_id`, `refname` and `token` are trusted on return: everything else is read again and must hash to it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CheckoutPreparation {
+    pub(crate) repository: String,
+    pub(crate) repository_id: String,
+    pub(crate) name: String,
+    pub(crate) refname: String,
+    /// The tag ref's own object id (the tag object of an annotated tag).
+    pub(crate) ref_object_id: String,
+    pub(crate) mode: TagMode,
+    /// The commit the tag peels to: the object id the checkout uses, never the tag name.
+    pub(crate) commit_id: String,
+    pub(crate) commit_subject: String,
+    /// The current branch's short name; `None` when HEAD is detached.
+    pub(crate) head_branch: Option<String>,
+    /// The commit HEAD is on; `None` on an unborn branch.
+    pub(crate) head_id: Option<String>,
+    /// Why the checkout cannot be confirmed now; the dialog shows it and disables confirmation.
+    pub(crate) blocker: Option<String>,
+    pub(crate) token: String,
+}
+
+const CHECKOUT_STALE: &str = "The tag, HEAD, index or working tree changed since the checkout was prepared. Nothing \
+                              was changed; prepare the checkout again";
+
+/// Read-only: binds the tag ref, its direct object id, its commit, HEAD and the local state to one token.
+pub(crate) fn prepare_checkout(root: &Path, refname: &str) -> Result<CheckoutPreparation, String> {
+    inspect_checkout(root, refname).map(|(preparation, _)| preparation)
+}
+
+fn inspect_checkout(
+    root: &Path,
+    refname: &str,
+) -> Result<(CheckoutPreparation, crate::branches::State), String> {
+    use crate::branches::Head;
+    let tag = list(root)?
+        .tags
+        .into_iter()
+        .find(|tag| tag.refname.as_deref() == Some(refname))
+        .ok_or_else(|| "The local tag does not exist".to_owned())?;
+    let (Some(name), Some(ref_object_id), Some(mode), Some(commit_id), true, None) = (
+        tag.name,
+        tag.ref_object_id,
+        tag.mode,
+        tag.commit_id,
+        refname.starts_with("refs/tags/") && tag.resolved,
+        tag.symbolic_target,
+    ) else {
+        return Err(
+            "Only a direct local tag that resolves to a commit can be checked out".to_owned(),
+        );
+    };
+    let state = crate::branches::read(root)?;
+    let blocker = checkout_blocker(root, &state, &commit_id)?;
+    let (head_branch, head_id) = match &state.branches.head {
+        Head::Attached { name, id, .. } => (Some(name.clone()), Some(id.clone())),
+        Head::Detached { id } => (None, Some(id.clone())),
+        Head::Unborn { name, .. } => (Some(name.clone()), None),
+    };
+    let commit_subject = stdout_text(&execute_ok(
+        git_tags_in(
+            root,
+            &["log", "-1", "--no-walk", "--format=%s", &commit_id, "--"],
+        ),
+        Collect::default(),
+    )?);
+    let repository_id = repository_identity(root)?;
+    let data = format!(
+        "gm103-checkout\n{}\n{repository_id}\n{refname}\n{ref_object_id}\n{commit_id}\n{}\n{}\n{blocker:?}",
+        root.display(),
+        state.branches.head.token(),
+        state.branches.token,
+    );
+    let token = fingerprint(root, &data)?;
+    Ok((
+        CheckoutPreparation {
+            repository: root.display().to_string(),
+            repository_id,
+            name,
+            refname: refname.to_owned(),
+            ref_object_id,
+            mode,
+            commit_id,
+            commit_subject,
+            head_branch,
+            head_id,
+            blocker,
+            token,
+        },
+        state,
+    ))
+}
+
+/// Why a detached checkout of `commit` must not run now, reusing the branch switch refusals (GM-87).
+fn checkout_blocker(
+    root: &Path,
+    state: &crate::branches::State,
+    commit: &str,
+) -> Result<Option<String>, String> {
+    if let Err(reason) = crate::branches::refusal(root, state) {
+        return Ok(Some(reason));
+    }
+    if state.tracked_changes > 0 {
+        return Ok(Some(format!(
+            "The index or working tree has {} changed tracked file(s): commit or discard them first. Nothing was \
+             changed",
+            state.tracked_changes
+        )));
+    }
+    if matches!(&state.branches.head, crate::branches::Head::Detached { id } if id == commit) {
+        return Ok(Some(
+            "HEAD is already detached at this commit. Nothing was changed".to_owned(),
+        ));
+    }
+    if let Err(reason) = crate::branches::check_leaving(root, &state.branches.head, commit) {
+        return Ok(Some(reason));
+    }
+    let enabled = |key: &str| -> Result<bool, String> {
+        let output = execute(
+            git_tags_in(root, &["config", "--type=bool", "--get", key]),
+            Collect::default(),
+        )?
+        .0;
+        match output.status.code() {
+            Some(0) => Ok(stdout_text(&output) == "true"),
+            Some(1) => Ok(false),
+            _ => Err(format!(
+                "Git could not read {key}: {}",
+                stderr_text(&output)
+            )),
+        }
+    };
+    for (key, what) in [
+        ("core.sparseCheckout", "Sparse checkout is enabled"),
+        (
+            "extensions.worktreeConfig",
+            "Per-worktree configuration (extensions.worktreeConfig) is enabled",
+        ),
+    ] {
+        if enabled(key)? {
+            return Ok(Some(format!(
+                "{what}: GitMiro does not check out tags in this layout. Nothing was changed"
+            )));
+        }
+    }
+    let worktree = execute(
+        git_tags_in(root, &["config", "--get", "core.worktree"]),
+        Collect::default(),
+    )?
+    .0;
+    if worktree.status.code() != Some(1) {
+        return Ok(Some(
+            "core.worktree is set: GitMiro does not check out tags in this layout. Nothing was changed"
+                .to_owned(),
+        ));
+    }
+    // Replace refs would make Git check out another commit's tree under the confirmed object id.
+    let replace = execute_ok(
+        git_tags_in(
+            root,
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                "refs/replace/",
+            ],
+        ),
+        Collect::default(),
+    )?;
+    if !replace.stdout.is_empty() {
+        return Ok(Some(
+            "Replace refs (refs/replace/) exist: the checked-out files could differ from the confirmed commit. \
+             Nothing was changed"
+                .to_owned(),
+        ));
+    }
+    // `-v`: lowercase tag = assume-unchanged, `S` = skip-worktree. Both hide working tree changes from the status.
+    let index = execute_ok(
+        git_tags_in(root, &["ls-files", "-v", "-z"]),
+        Collect {
+            stdout_limit: MAX_HISTORY_REFS_BYTES,
+            ..Collect::default()
+        },
+    )?
+    .stdout;
+    let hidden = index
+        .split(|byte| *byte == 0)
+        .filter(|entry| {
+            entry
+                .first()
+                .is_some_and(|tag| tag.is_ascii_lowercase() || *tag == b'S')
+        })
+        .count();
+    if hidden > 0 {
+        return Ok(Some(format!(
+            "{hidden} index entr(ies) are marked assume-unchanged or skip-worktree, which hides their changes: clear \
+             these flags first. Nothing was changed"
+        )));
+    }
+    Ok(None)
+}
+
+/// Checks out the prepared commit as a detached HEAD, once everything still reads as prepared. Never forces,
+/// resets, stashes, cleans, creates a branch or recurses into submodules; ignored and untracked files are never
+/// overwritten. Whatever Git reports, HEAD, the index and the working tree are read again to say what happened.
+pub(crate) fn checkout(
+    root: &Path,
+    preparation: &CheckoutPreparation,
+    confirmation: &Confirmation,
+) -> Result<(), String> {
+    if preparation.repository != root.display().to_string()
+        || preparation.repository_id != repository_identity(root)?
+        || preparation.token != confirmation.token
+    {
+        return Err(CHECKOUT_STALE.to_owned());
+    }
+    let (now, before) =
+        inspect_checkout(root, &preparation.refname).map_err(|_| CHECKOUT_STALE.to_owned())?;
+    if now.token != preparation.token
+        || now.ref_object_id != preparation.ref_object_id
+        || now.commit_id != preparation.commit_id
+    {
+        return Err(CHECKOUT_STALE.to_owned());
+    }
+    if let Some(blocker) = now.blocker {
+        return Err(blocker);
+    }
+    let commit = now.commit_id.as_str();
+    // The object id, not the tag name: a tag moved after this point does not change what is checked out.
+    // GIT_NO_LAZY_FETCH and GIT_NO_REPLACE_OBJECTS (git_tags_in): no implicit fetch, no replaced tree.
+    let error = match execute(
+        git_tags_in(
+            root,
+            &[
+                "switch",
+                "--detach",
+                "--no-overwrite-ignore",
+                "--no-recurse-submodules",
+                "--no-progress",
+                commit,
+            ],
+        ),
+        Collect::default(),
+    ) {
+        Ok((output, _)) if output.status.success() => None,
+        Ok((output, _)) => Some(stderr_text(&output)),
+        Err(error) => Some(error),
+    };
+    checkout_outcome(&before, crate::branches::read(root), &now, error)
+}
+
+fn checkout_outcome(
+    before: &crate::branches::State,
+    after: Result<crate::branches::State, String>,
+    preparation: &CheckoutPreparation,
+    error: Option<String>,
+) -> Result<(), String> {
+    let (name, commit) = (&preparation.name, &preparation.commit_id);
+    let reported = error.as_deref().unwrap_or("Git reported success");
+    let after = after.map_err(|read| {
+        format!(
+            "Could not tell whether tag '{name}' was checked out ({reported}): the repository could not be read \
+             again: {read}. No rollback was attempted; reload and review the status before going on"
+        )
+    })?;
+    let local = |state: &crate::branches::State| match &state.unverifiable {
+        Some(reason) => format!("the local changes could not be checked ({reason})"),
+        None => format!(
+            "{} changed tracked file(s), {} untracked file(s)",
+            state.tracked_changes, state.untracked
+        ),
+    };
+    let detached =
+        matches!(&after.branches.head, crate::branches::Head::Detached { id } if id == commit);
+    if detached {
+        return match error {
+            None if after.unverifiable.is_none() && after.tracked_changes == 0 => Ok(()),
+            None => Err(format!(
+                "HEAD is detached at {commit} (tag '{name}'), but the working tree now shows {}; review the status",
+                local(&after)
+            )),
+            Some(error) => Err(format!(
+                "HEAD is detached at {commit} (tag '{name}'), but Git reported an error afterwards: {error}. Now {}. \
+                 No rollback was attempted",
+                local(&after)
+            )),
+        };
+    }
+    if after.same_as(before) {
+        return Err(format!(
+            "Could not check out tag '{name}': {reported}. Nothing was changed"
+        ));
+    }
+    let head = after.branches.head.token();
+    if after.branches.head == before.branches.head {
+        Err(format!(
+            "Could not check out tag '{name}': {reported}. HEAD is still {head}, but Git stopped part-way: now {}. No \
+             rollback was attempted; review the status before going on",
+            local(&after)
+        ))
+    } else {
+        Err(format!(
+            "Could not check out tag '{name}': {reported}. HEAD is now {head}, not {commit}; now {}. No rollback was \
+             attempted; review the repository before going on",
+            local(&after)
+        ))
+    }
+}
+
 fn fingerprint(root: &Path, data: &str) -> Result<String, String> {
     let mut command = crate::git_command();
     command.env("GIT_NO_LAZY_FETCH", "1");

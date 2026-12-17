@@ -1,6 +1,6 @@
 use super::{
-    Confirmation, CreateRequest, TagMode, create, delete, list, prepare_create, prepare_delete,
-    prepared_ref_transaction, symbolic_target,
+    CheckoutPreparation, Confirmation, CreateRequest, TagMode, checkout, create, delete, list,
+    prepare_checkout, prepare_create, prepare_delete, prepared_ref_transaction, symbolic_target,
 };
 use crate::{Collect, execute_ok};
 use std::process::Command;
@@ -816,4 +816,442 @@ fn a_reference_transaction_hook_can_reject_preparation_without_installing_the_ta
             .iter()
             .all(|tag| tag.name.as_deref() != Some("hook-refused"))
     );
+}
+
+// GM-103: detached tag checkout.
+
+/// `initial` (file=fixture), `c1` (file=one, extra tracked), `c2` (file=two, extra removed); HEAD on main at c2.
+/// Tags: `light` -> c1, `annotated` -> tag object -> initial.
+fn checkout_fixture() -> (Repo, String, String, String) {
+    let repo = Repo::new(None);
+    git(&repo.0, &["branch", "--quiet", "-M", "main"]);
+    fs::create_dir_all(repo.0.join(".git/info")).unwrap();
+    let initial = repo.commit();
+    fs::write(repo.0.join("file"), "one\n").unwrap();
+    fs::write(repo.0.join("extra"), "tracked in c1\n").unwrap();
+    git(&repo.0, &["add", "file", "extra"]);
+    git(&repo.0, &["commit", "--quiet", "-m", "c1"]);
+    let c1 = repo.commit();
+    fs::write(repo.0.join("file"), "two\n").unwrap();
+    git(&repo.0, &["rm", "--quiet", "extra"]);
+    git(&repo.0, &["add", "file"]);
+    git(&repo.0, &["commit", "--quiet", "-m", "c2"]);
+    let c2 = repo.commit();
+    git(&repo.0, &["tag", "light", &c1]);
+    git(
+        &repo.0,
+        &["tag", "-a", "-m", "annotated", "annotated", &initial],
+    );
+    (repo, initial, c1, c2)
+}
+
+fn confirm(repo: &Repo, preparation: &CheckoutPreparation) -> Result<(), String> {
+    checkout(
+        &repo.0,
+        preparation,
+        &Confirmation {
+            token: preparation.token.clone(),
+        },
+    )
+}
+
+fn checkout_tag(repo: &Repo, refname: &str) -> Result<(), String> {
+    let preparation = prepare_checkout(&repo.0, refname).unwrap();
+    assert_eq!(preparation.blocker, None);
+    confirm(repo, &preparation)
+}
+
+/// Every ref but HEAD, with its object id.
+fn refs(repo: &Repo) -> String {
+    text(
+        &repo.0,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    )
+}
+
+fn symbolic_head(repo: &Repo) -> Option<String> {
+    let output = crate::execute(
+        git_in_test(&repo.0, &["symbolic-ref", "--quiet", "HEAD"]),
+        Collect::default(),
+    )
+    .unwrap()
+    .0;
+    output.status.success().then(|| crate::stdout_text(&output))
+}
+
+fn assert_unchanged(repo: &Repo, refs_before: &str, head: &str) {
+    assert_eq!(refs(repo), refs_before);
+    assert_eq!(symbolic_head(repo).as_deref(), Some("refs/heads/main"));
+    assert_eq!(repo.commit(), head);
+}
+
+fn write_hook(repo: &Repo, name: &str, body: &str) {
+    let hooks = repo.0.join("test-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join(name);
+    fs::write(&hook, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(
+        &repo.0,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+}
+
+#[test]
+fn checks_out_lightweight_and_annotated_tags_on_their_exact_commits_keeping_files_and_refs() {
+    let (repo, initial, c1, c2) = checkout_fixture();
+    fs::write(repo.0.join("untracked"), "kept\n").unwrap();
+    fs::write(repo.0.join(".git/info/exclude"), "ignored\n").unwrap();
+    fs::write(repo.0.join("ignored"), "kept too\n").unwrap();
+    let refs_before = refs(&repo);
+
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    assert_eq!(preparation.name, "light");
+    assert_eq!(preparation.ref_object_id, c1);
+    assert_eq!(preparation.commit_id, c1);
+    assert_eq!(preparation.commit_subject, "c1");
+    assert_eq!(preparation.head_branch.as_deref(), Some("main"));
+    assert_eq!(preparation.head_id.as_deref(), Some(c2.as_str()));
+    assert_eq!(preparation.blocker, None);
+    // Preparing changes nothing.
+    assert_unchanged(&repo, &refs_before, &c2);
+    confirm(&repo, &preparation).unwrap();
+    assert_eq!(symbolic_head(&repo), None, "HEAD is detached");
+    assert_eq!(repo.commit(), c1);
+    assert_eq!(
+        refs(&repo),
+        refs_before,
+        "no branch or tag created or moved"
+    );
+    assert!(
+        fs::read_to_string(repo.0.join("extra"))
+            .unwrap()
+            .contains("tracked in c1")
+    );
+    assert!(
+        fs::read_to_string(repo.0.join("file"))
+            .unwrap()
+            .starts_with("one")
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("untracked")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("ignored")).unwrap(),
+        "kept too\n"
+    );
+    // Read with the app's own Git configuration (line endings included), as the page does.
+    assert_eq!(crate::branches::read(&repo.0).unwrap().tracked_changes, 0);
+
+    // An annotated tag checks out the commit it peels to, never the tag object.
+    let preparation = prepare_checkout(&repo.0, "refs/tags/annotated").unwrap();
+    assert_ne!(preparation.ref_object_id, initial);
+    assert_eq!(preparation.mode, TagMode::Annotated);
+    assert_eq!(preparation.commit_id, initial);
+    assert_eq!(preparation.head_branch, None);
+    assert_eq!(preparation.head_id.as_deref(), Some(c1.as_str()));
+    confirm(&repo, &preparation).unwrap();
+    assert_eq!(symbolic_head(&repo), None);
+    assert_eq!(repo.commit(), initial);
+    assert!(!repo.0.join("extra").exists());
+    assert_eq!(refs(&repo), refs_before);
+    assert_eq!(
+        fs::read_to_string(repo.0.join("untracked")).unwrap(),
+        "kept\n"
+    );
+}
+
+#[test]
+fn a_tag_moved_after_preparation_is_stale_and_the_old_commit_is_not_checked_out() {
+    let (repo, initial, _, c2) = checkout_fixture();
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    git(&repo.0, &["tag", "--force", "light", &initial]);
+    let refs_before = refs(&repo);
+    assert!(
+        confirm(&repo, &preparation)
+            .unwrap_err()
+            .contains("prepare the checkout again")
+    );
+    assert_unchanged(&repo, &refs_before, &c2);
+    // Deleted after preparation: also stale.
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    assert_eq!(preparation.commit_id, initial);
+    git(&repo.0, &["tag", "--delete", "light"]);
+    let refs_before = refs(&repo);
+    assert!(confirm(&repo, &preparation).is_err());
+    assert_unchanged(&repo, &refs_before, &c2);
+}
+
+#[test]
+fn head_or_local_files_changed_after_preparation_are_stale() {
+    let (repo, ..) = checkout_fixture();
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    git(
+        &repo.0,
+        &["commit", "--quiet", "--allow-empty", "-m", "moved"],
+    );
+    let moved = repo.commit();
+    let refs_before = refs(&repo);
+    assert!(
+        confirm(&repo, &preparation)
+            .unwrap_err()
+            .contains("prepare the checkout again")
+    );
+    assert_unchanged(&repo, &refs_before, &moved);
+
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    fs::write(repo.0.join("new-untracked"), "appeared\n").unwrap();
+    assert!(confirm(&repo, &preparation).is_err());
+    assert_unchanged(&repo, &refs_before, &moved);
+}
+
+#[test]
+fn no_checkout_without_the_prepared_token() {
+    let (repo, _, _, c2) = checkout_fixture();
+    let refs_before = refs(&repo);
+    let mut preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    let wrong = Confirmation {
+        token: "0".repeat(40),
+    };
+    assert!(checkout(&repo.0, &preparation, &wrong).is_err());
+    // A page cannot redirect the checkout by editing the returned preparation.
+    preparation.commit_id = text(&repo.0, &["rev-parse", "HEAD~2"]);
+    assert!(confirm(&repo, &preparation).is_err());
+    preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    preparation.repository_id = "elsewhere".into();
+    assert!(confirm(&repo, &preparation).is_err());
+    assert_unchanged(&repo, &refs_before, &c2);
+}
+
+#[test]
+fn dirty_index_or_worktree_blocks_the_checkout() {
+    let (repo, _, _, c2) = checkout_fixture();
+    let refs_before = refs(&repo);
+    fs::write(repo.0.join("file"), "edited\n").unwrap();
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    assert!(
+        preparation
+            .blocker
+            .as_deref()
+            .unwrap()
+            .contains("changed tracked file")
+    );
+    assert!(
+        confirm(&repo, &preparation)
+            .unwrap_err()
+            .contains("changed tracked file")
+    );
+    assert_eq!(fs::read_to_string(repo.0.join("file")).unwrap(), "edited\n");
+    git(&repo.0, &["add", "file"]);
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    assert!(preparation.blocker.is_some());
+    assert!(confirm(&repo, &preparation).is_err());
+    assert_eq!(text(&repo.0, &["diff", "--cached", "--name-only"]), "file");
+    assert_unchanged(&repo, &refs_before, &c2);
+}
+
+#[test]
+fn untracked_or_ignored_files_in_the_way_are_never_overwritten() {
+    let (repo, _, _, c2) = checkout_fixture();
+    let refs_before = refs(&repo);
+    // `extra` is tracked in the tag's commit and untracked here.
+    fs::write(repo.0.join("extra"), "local untracked work\n").unwrap();
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    assert_eq!(preparation.blocker, None);
+    let error = confirm(&repo, &preparation).unwrap_err();
+    assert!(error.contains("Nothing was changed"), "{error}");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("extra")).unwrap(),
+        "local untracked work\n"
+    );
+    assert_unchanged(&repo, &refs_before, &c2);
+
+    fs::write(repo.0.join(".git/info/exclude"), "extra\n").unwrap();
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    let error = confirm(&repo, &preparation).unwrap_err();
+    assert!(error.contains("Nothing was changed"), "{error}");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("extra")).unwrap(),
+        "local untracked work\n"
+    );
+    assert_unchanged(&repo, &refs_before, &c2);
+}
+
+#[test]
+fn tree_blob_unresolved_and_symbolic_tags_cannot_be_prepared() {
+    let (repo, _, _, c2) = checkout_fixture();
+    let tree = text(&repo.0, &["rev-parse", "HEAD^{tree}"]);
+    let blob = text(&repo.0, &["rev-parse", "HEAD:file"]);
+    git(&repo.0, &["tag", "tree-tag", &tree]);
+    git(&repo.0, &["tag", "-a", "-m", "blob", "blob-tag", &blob]);
+    let missing = repo.0.join(".git/refs/tags/missing");
+    fs::write(&missing, format!("{}\n", "1".repeat(c2.len()))).unwrap();
+    git(
+        &repo.0,
+        &["symbolic-ref", "refs/tags/symbolic", "refs/tags/light"],
+    );
+    for refname in [
+        "refs/tags/tree-tag",
+        "refs/tags/blob-tag",
+        "refs/tags/missing",
+        "refs/tags/symbolic",
+        "refs/tags/absent",
+        "refs/heads/main",
+    ] {
+        assert!(prepare_checkout(&repo.0, refname).is_err(), "{refname}");
+    }
+}
+
+#[test]
+fn operations_in_progress_detached_orphans_and_hidden_layouts_block_the_checkout() {
+    let (repo, initial, c1, _) = checkout_fixture();
+    let blocker = |what: &str| {
+        let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+        let reason = preparation.blocker.clone().unwrap_or_default();
+        assert!(reason.contains(what), "{what}: {reason:?}");
+        assert!(confirm(&repo, &preparation).is_err());
+    };
+    fs::write(repo.0.join(".git/MERGE_HEAD"), format!("{initial}\n")).unwrap();
+    blocker("A merge is in progress");
+    fs::remove_file(repo.0.join(".git/MERGE_HEAD")).unwrap();
+
+    git(&repo.0, &["config", "core.sparseCheckout", "true"]);
+    blocker("Sparse checkout");
+    git(&repo.0, &["config", "--unset", "core.sparseCheckout"]);
+    git(&repo.0, &["config", "extensions.worktreeConfig", "true"]);
+    blocker("extensions.worktreeConfig");
+    git(&repo.0, &["config", "--unset", "extensions.worktreeConfig"]);
+    git(&repo.0, &["update-index", "--skip-worktree", "file"]);
+    blocker("skip-worktree");
+    git(&repo.0, &["update-index", "--no-skip-worktree", "file"]);
+    git(&repo.0, &["update-index", "--assume-unchanged", "file"]);
+    blocker("assume-unchanged");
+    git(&repo.0, &["update-index", "--no-assume-unchanged", "file"]);
+
+    // Already there, then away from a commit no ref keeps.
+    checkout_tag(&repo, "refs/tags/light").unwrap();
+    blocker("already detached");
+    git(
+        &repo.0,
+        &["commit", "--quiet", "--allow-empty", "-m", "orphan"],
+    );
+    let preparation = prepare_checkout(&repo.0, "refs/tags/light").unwrap();
+    assert!(preparation.blocker.unwrap().contains("no branch holds"));
+    assert_ne!(repo.commit(), c1);
+}
+
+#[test]
+fn a_failing_post_checkout_hook_reports_the_detached_head_it_left() {
+    let (repo, _, c1, _) = checkout_fixture();
+    let refs_before = refs(&repo);
+    write_hook(
+        &repo,
+        "post-checkout",
+        "#!/bin/sh\necho post-checkout-failed >&2\nexit 3\n",
+    );
+    let error = checkout_tag(&repo, "refs/tags/light").unwrap_err();
+    assert!(
+        error.contains(&format!("HEAD is detached at {c1}")),
+        "{error}"
+    );
+    assert!(error.contains("post-checkout-failed"), "{error}");
+    assert!(error.contains("No rollback was attempted"), "{error}");
+    assert_eq!(symbolic_head(&repo), None);
+    assert_eq!(repo.commit(), c1);
+    assert_eq!(refs(&repo), refs_before);
+}
+
+#[test]
+fn a_reference_transaction_hook_refusing_head_is_reported_without_claiming_a_rollback() {
+    let (repo, _, _, c2) = checkout_fixture();
+    let refs_before = refs(&repo);
+    write_hook(
+        &repo,
+        "reference-transaction",
+        "#!/bin/sh\nif test \"$1\" = prepared; then echo head-refused >&2; exit 1; fi\nexit 0\n",
+    );
+    let error = checkout_tag(&repo, "refs/tags/light").unwrap_err();
+    // Git updated the working tree, then could not move HEAD: say so, undo nothing.
+    assert!(
+        error.contains("head-refused") || error.contains("aborted by hook"),
+        "{error}"
+    );
+    assert!(
+        error.contains("HEAD is still attached refs/heads/main"),
+        "{error}"
+    );
+    assert!(error.contains("No rollback was attempted"), "{error}");
+    assert_unchanged(&repo, &refs_before, &c2);
+}
+
+#[test]
+fn replace_refs_block_the_checkout() {
+    let (repo, initial, _, c2) = checkout_fixture();
+    git(&repo.0, &["replace", &initial, &c2]);
+    let preparation = prepare_checkout(&repo.0, "refs/tags/annotated").unwrap();
+    assert_eq!(
+        preparation.commit_id, initial,
+        "the real commit, not its replacement"
+    );
+    assert!(
+        preparation
+            .blocker
+            .as_deref()
+            .unwrap()
+            .contains("Replace refs")
+    );
+    assert!(confirm(&repo, &preparation).is_err());
+    assert_eq!(repo.commit(), c2);
+}
+
+#[test]
+fn a_missing_promisor_blob_is_not_fetched_by_the_checkout() {
+    let promisor = Repo::new(None);
+    git(&promisor.0, &["branch", "--quiet", "-M", "main"]);
+    git(&promisor.0, &["config", "uploadpack.allowFilter", "true"]);
+    fs::write(promisor.0.join("lazy"), "only in the tagged commit\n").unwrap();
+    git(&promisor.0, &["add", "lazy"]);
+    git(&promisor.0, &["commit", "--quiet", "-m", "lazy"]);
+    git(&promisor.0, &["tag", "lazy-tag"]);
+    git(&promisor.0, &["rm", "--quiet", "lazy"]);
+    git(&promisor.0, &["commit", "--quiet", "-m", "removed"]);
+    let blob = text(&promisor.0, &["rev-parse", "lazy-tag:lazy"]);
+    let url = format!(
+        "file://{}{}",
+        if cfg!(windows) { "/" } else { "" },
+        promisor.0.display().to_string().replace('\\', "/")
+    );
+    let clone = Repo(std::env::temp_dir().join(format!("gitmiro-gm103-{}", uuid::Uuid::new_v4())));
+    let parent = clone.0.parent().unwrap().to_path_buf();
+    git(
+        &parent,
+        &[
+            "clone",
+            "--quiet",
+            "--filter=blob:none",
+            &url,
+            clone.0.to_str().unwrap(),
+        ],
+    );
+    let present = || {
+        let mut command = git_in_test(&clone.0, &["cat-file", "-e", &blob]);
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        crate::execute(command, Collect::default())
+            .unwrap()
+            .0
+            .status
+            .success()
+    };
+    assert!(!present(), "the partial clone lacks the tagged blob");
+    let head = clone.commit();
+    let error = checkout_tag(&clone, "refs/tags/lazy-tag").unwrap_err();
+    assert!(error.contains("Nothing was changed"), "{error}");
+    assert!(!present(), "the checkout did not fetch it");
+    assert_eq!(clone.commit(), head);
+    assert_eq!(symbolic_head(&clone).as_deref(), Some("refs/heads/main"));
 }

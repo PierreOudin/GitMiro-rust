@@ -26,6 +26,7 @@ import {
 import { type RemotePrompt, FETCH_RUNNING, FetchDialog, FetchPanel, RemoteDetails, RemoteDialog } from "./RemoteActions";
 import { SyncActions } from "./SyncActions";
 import { TagActions } from "./TagActions";
+import type { CheckoutPreparation } from "./tag-actions";
 import {
   type FetchPrompt,
   type FetchRun,
@@ -788,6 +789,36 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     const opener = branchOpenerRef.current;
     focusTargetRef.current = () => [opener, document.querySelector<HTMLElement>(".reference-item-selected"), document.querySelector<HTMLElement>(".reference-item")]
       .find((element) => element?.isConnected && !element.matches(":disabled"));
+  }
+
+  // GM-103: runs a confirmed detached tag checkout once, like a branch action: success or error, the repository (HEAD,
+  // history, status) and the branches are read again; the history filter, draft and open diff stay when they still apply.
+  async function checkoutTag(preparation: CheckoutPreparation): Promise<string | null> {
+    if (!repository || changingStatusRef.current || committingRef.current || openingRef.current) return "Another action is running. Nothing was changed.";
+    const path = repository.path;
+    const current = branchGuard.begin(path);
+    const latestList = branchGuard.begin(path, true);
+    changingStatusRef.current = true;
+    setChangingStatus(true);
+    statusRefreshRef.current++; // a status read begun before the checkout would show the old status
+    setActivity(`Checking out tag ${preparation.name}…`);
+    const result = await runBranchMutation<RepositorySummary>(invoke as Invoke, path, {
+      command: "checkout_tag_confirmed",
+      args: { preparation, confirmation: { token: preparation.token } },
+      running: "",
+      done: "",
+    });
+    changingStatusRef.current = false;
+    setChangingStatus(false);
+    if (!current()) return result.error;
+    if (result.summary) showSummary(result.summary);
+    else setError(`Could not read the repository again: ${result.reloadError}. Open it again to see its state.`);
+    if (latestList()) {
+      if (result.branches) setBranches(result.branches);
+      setBranchesError(result.branchesError);
+    }
+    setActivity(result.error ? "" : `HEAD is detached at tag ${preparation.name} (${preparation.commit_id})`);
+    return result.error;
   }
 
   // GM-94: the sidebar's remote list; the last read wins, and none applies to another repository.
@@ -1576,6 +1607,7 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                   }
                 }}
                 onChanged={() => { void reloadRepository(repository.path); }}
+                onCheckout={checkoutTag}
               />
             </aside>
             <section className="history-panel" aria-label="Commit history">
