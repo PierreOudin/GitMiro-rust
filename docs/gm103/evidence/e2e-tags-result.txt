@@ -1,0 +1,112 @@
+PASS creation starts from selected history commit -> target=ad0417b7a51573c7cf86c60b1586499e71088a30
+PASS creation policy is shown before mutation
+PASS local tag created at exact commit
+PASS tag creation has no remote ref effects
+PASS navigation selects exact commit without checking out
+PASS deletion preparation appears before confirmation -> Delete this local tag? Its target commit and other refs will remain unchanged.gm103-local · ad0417b7a51573c7cf86c60b1586499e71088a30 · lightweight · ad0417b7a51573c7cf86c60b1586499e71088a30
+PASS delete preview focuses Cancel and shows direct OID -> focus=Keep tag
+PASS confirmed delete removes only selected local ref
+PASS required signature policy refuses unsigned preparation -> The effective Git signature policy requires a signed annotated tag
+PASS signature refusal leaves no tag
+PASS checkout: navigation to the tag commit leaves HEAD on main
+PASS checkout: review shows tag, exact commit, current branch and detached HEAD without mutation -> gm103-releaseType: annotated · Direct OID: 02e25bdf5f1c5ed152b484174a402bb0bcac86bd · Tag object OID: 02e25bdf5f1c5ed152b484174a402bb0bcac86bdDirect target: commit 3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0Final commit: 3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0Tagger: GM-103 <gm103@example.invalid> · 1797495787 +0100GM-103 releaseShow commit in historyCheckout tag…Check out tag gm103-release?Tag: gm103-release (refs/tags/gm103-release, annotated)Target commit: GM-103 base3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0Current HEAD: branch main at ad0417b7a51573c7cf86c60b1586499e71088a30HEAD will be detached at this exact commit. No branch is created or moved; untracked and ignored files are kept.CancelConfirm checkout
+PASS checkout: review focuses Cancel -> focus=Cancel
+PASS checkout: Cancel closes the review without mutation
+PASS checkout: Escape cancels the review without mutation
+PASS checkout: a second Escape closes the tag dialog without mutation
+PASS checkout: a dirty worktree is refused before confirmation -> gm103-releaseType: annotated · Direct OID: 02e25bdf5f1c5ed152b484174a402bb0bcac86bd · Tag object OID: 02e25bdf5f1c5ed152b484174a402bb0bcac86bdDirect target: commit 3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0Final commit: 3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0Tagger: GM-103 <gm103@example.invalid> · 1797495787 +0100GM-103 releaseShow commit in historyCheckout tag…Check out tag gm103-release?Tag: gm103-release (refs/tags/gm103-release, annotated)Target commit: GM-103 base3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0Current HEAD: branch main at ad0417b7a51573c7cf86c60b1586499e71088a30HEAD will be detached at this exact commit. No branch is created or moved; untracked and ignored files are kept.Cannot check out: The index or working tree has 1 changed tracked file(s): commit or discard them first. Nothing was changedCancelConfirm checkout
+PASS checkout: a tag moved after review is refused and needs a new review -> Tag checkout failed: The tag, HEAD, index or working tree changed since the checkout was prepared. Nothing was changed; prepare the checkout again Review the tag and prepare the checkout again.
+PASS checkout: confirmation is enabled on a clean prepared snapshot
+PASS checkout: confirmed checkout detaches HEAD on the exact tag commit -> 3c7a4f5e6c684c19ca0ef22b08ad3cf10c727bb0
+PASS checkout: untracked and ignored files and every ref are preserved
+PASS checkout: the UI shows the detached HEAD and the tag commit as HEAD
+[
+  {
+    "name": "creation starts from selected history commit",
+    "ok": true
+  },
+  {
+    "name": "creation policy is shown before mutation",
+    "ok": true
+  },
+  {
+    "name": "local tag created at exact commit",
+    "ok": true
+  },
+  {
+    "name": "tag creation has no remote ref effects",
+    "ok": true
+  },
+  {
+    "name": "navigation selects exact commit without checking out",
+    "ok": true
+  },
+  {
+    "name": "deletion preparation appears before confirmation",
+    "ok": true
+  },
+  {
+    "name": "delete preview focuses Cancel and shows direct OID",
+    "ok": true
+  },
+  {
+    "name": "confirmed delete removes only selected local ref",
+    "ok": true
+  },
+  {
+    "name": "required signature policy refuses unsigned preparation",
+    "ok": true
+  },
+  {
+    "name": "signature refusal leaves no tag",
+    "ok": true
+  },
+  {
+    "name": "checkout: navigation to the tag commit leaves HEAD on main",
+    "ok": true
+  },
+  {
+    "name": "checkout: review shows tag, exact commit, current branch and detached HEAD without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: review focuses Cancel",
+    "ok": true
+  },
+  {
+    "name": "checkout: Cancel closes the review without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: Escape cancels the review without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: a second Escape closes the tag dialog without mutation",
+    "ok": true
+  },
+  {
+    "name": "checkout: a dirty worktree is refused before confirmation",
+    "ok": true
+  },
+  {
+    "name": "checkout: a tag moved after review is refused and needs a new review",
+    "ok": true
+  },
+  {
+    "name": "checkout: confirmation is enabled on a clean prepared snapshot",
+    "ok": true
+  },
+  {
+    "name": "checkout: confirmed checkout detaches HEAD on the exact tag commit",
+    "ok": true
+  },
+  {
+    "name": "checkout: untracked and ignored files and every ref are preserved",
+    "ok": true
+  },
+  {
+    "name": "checkout: the UI shows the detached HEAD and the tag commit as HEAD",
+    "ok": true
+  }
+]
