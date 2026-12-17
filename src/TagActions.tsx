@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type CheckoutPreparation, checkoutConfirmable, checkoutHeadLabel, creationTarget, deleteSnapshotMatches } from "./tag-actions";
+import { TagPublish } from "./TagPublish";
 
 type TagMode = "lightweight" | "annotated";
 type Tag = {
@@ -14,9 +15,11 @@ type CreatePreparation = { signature_required: boolean; token: string };
 type DeletePreparation = { refname: string; ref_object_id: string; commit_id: string | null; token: string };
 type Props = { path: string; head: string | null; refreshKey: string; selectedCommit: { id: string; subject: string; author: string; date: string } | null; busy: boolean; onNavigate: (refname: string, commitId: string) => void; onChanged: () => void;
   /** Runs the confirmed detached checkout and refreshes the repository; resolves to the error, if any. */
-  onCheckout: (preparation: CheckoutPreparation) => Promise<string | null> };
+  onCheckout: (preparation: CheckoutPreparation) => Promise<string | null>;
+  /** GM-103 publication: remote names and the token of the remote list they come from; the sync network callbacks. */
+  remotes: string[]; remotesToken: string; onNetwork: (busy: boolean) => void; onFinished: (path: string, message: string) => void };
 
-export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNavigate, onChanged, onCheckout }: Props) {
+export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNavigate, onChanged, onCheckout, remotes, remotesToken, onNetwork, onFinished }: Props) {
   const [list, setList] = useState<TagList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -33,6 +36,8 @@ export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNav
   const [checkoutPreparation, setCheckoutPreparation] = useState<CheckoutPreparation | null>(null);
   // A refused checkout often comes with changed refs, whose refresh resets this panel: keep its error until another try.
   const [checkoutFailure, setCheckoutFailure] = useState<string | null>(null);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const publishButton = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState("");
   const createDialog = useRef<HTMLDialogElement>(null);
   const actionDialog = useRef<HTMLDialogElement>(null);
@@ -46,7 +51,7 @@ export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNav
     catch (e) { if (request === listRequest.current) setError(String(e)); }
   }
   useEffect(() => {
-    setList(null); setSelected(null); setCreateOpen(false); setConfirmDelete(false); setDeletePreparation(null); setCheckoutPreparation(null); setError(null); setNotice("");
+    setList(null); setSelected(null); setCreateOpen(false); setConfirmDelete(false); setDeletePreparation(null); setCheckoutPreparation(null); setPublishOpen(false); setError(null); setNotice("");
     void reload();
     return () => { listRequest.current++; };
   }, [path, refreshKey]);
@@ -55,7 +60,8 @@ export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNav
   useEffect(() => { selected ? actionDialog.current?.showModal() : actionDialog.current?.close(); }, [selected]);
   useLayoutEffect(() => { if ((confirmDelete || checkoutPreparation) && !working) cancelButton.current?.focus(); }, [confirmDelete, checkoutPreparation, working]);
   function closeCreate() { setCreateOpen(false); queueMicrotask(() => opener.current?.focus()); }
-  function closeAction() { setSelected(null); setConfirmDelete(false); setDeletePreparation(null); setCheckoutPreparation(null); queueMicrotask(() => opener.current?.focus()); }
+  function closeAction() { setSelected(null); setConfirmDelete(false); setDeletePreparation(null); setCheckoutPreparation(null); setPublishOpen(false); queueMicrotask(() => opener.current?.focus()); }
+  function closePublish() { setPublishOpen(false); queueMicrotask(() => publishButton.current?.focus()); }
   function createRequest(): CreateRequest {
     return { name: name.trim(), commit_id: commitId.trim(), mode, message: mode === "annotated" ? message : null, sign: mode === "annotated" && sign };
   }
@@ -139,7 +145,7 @@ export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNav
     {!list && !error && <p className="muted">Reading tags…</p>}
     {list && list.tags.length === 0 && <p className="muted">No local tags.</p>}
     <ul>{list?.tags.map((tag, i) => <li key={tag.refname ?? `invalid-${i}`}>
-      <button className="reference-item" type="button" onClick={(e) => { opener.current = e.currentTarget; setSelected(tag); setError(null); setCheckoutFailure(null); setDeletePreparation(null); setConfirmDelete(false); setCheckoutPreparation(null); }}>
+      <button className="reference-item" type="button" onClick={(e) => { opener.current = e.currentTarget; setSelected(tag); setError(null); setCheckoutFailure(null); setDeletePreparation(null); setConfirmDelete(false); setCheckoutPreparation(null); setPublishOpen(false); }}>
         <span className="reference-dot" aria-hidden="true" /><span className="reference-name">{tag.name ?? "Unrepresentable tag"}</span>
       </button>
     </li>)}</ul>
@@ -165,7 +171,9 @@ export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNav
         {selected.signature_present && <p className="muted">Signature block detected; signature not verified.</p>}
         {selected.message_has_invalid_utf8 && <p className="muted">Annotation contains non-UTF-8 bytes; displayed with replacement characters.</p>}
         {selected.message && <pre className="tag-message">{selected.message}</pre>}
+        {publishOpen ? <TagPublish path={path} tag={selected} remotes={remotes} remotesToken={remotesToken} busy={busy || working} onNetwork={onNetwork} onFinished={onFinished} onClose={closePublish} /> : <>
         {selected.commit_id && <button className="status-action" type="button" onClick={() => { onNavigate(selected.refname ?? "", selected.commit_id!); closeAction(); }}>Show commit in history</button>}
+        <button id="tag-publish" ref={publishButton} className="status-action" type="button" disabled={working || busy || !selected.mutable || !!checkoutPreparation || confirmDelete} title={selected.mutable ? undefined : "Only a direct, readable local tag can be published"} onClick={() => { setError(null); setPublishOpen(true); }}>Publish tag…</button>
         <button id="tag-checkout" className="status-action" type="button" disabled={working || busy || !selected.commit_id || !selected.refname} title={selected.commit_id ? undefined : "This tag does not resolve to a commit"} onClick={() => void prepareCheckout()}>Checkout tag…</button>
         {checkoutPreparation && <div className="tag-checkout-review" role="alert" aria-labelledby="tag-checkout-title">
           <h3 id="tag-checkout-title">Check out tag {checkoutPreparation.name}?</h3>
@@ -176,7 +184,7 @@ export function TagActions({ path, head, refreshKey, selectedCommit, busy, onNav
           {checkoutPreparation.blocker && <p className="error-message">Cannot check out: {checkoutPreparation.blocker}</p>}
         </div>}
         {confirmDelete && <div role="alert"><p>Delete this local tag? Its target commit and other refs will remain unchanged.</p><p>{selected.name} · {selected.ref_object_id} · {selected.mode} · {selected.target_object_id}</p></div>}
-        <div className="branch-dialog-actions"><button ref={cancelButton} data-cancel autoFocus className="button button-secondary" type="button" disabled={working} onClick={confirmDelete ? () => { setConfirmDelete(false); setDeletePreparation(null); } : checkoutPreparation ? () => setCheckoutPreparation(null) : closeAction}>{confirmDelete ? "Keep tag" : checkoutPreparation ? "Cancel" : "Close"}</button>{checkoutPreparation ? <button id="tag-checkout-confirm" className="button button-primary" type="button" disabled={working || !checkoutConfirmable(selected, checkoutPreparation, busy)} onClick={() => void checkout()}>{working ? "Checking out…" : "Confirm checkout"}</button> : confirmDelete ? <button className="button button-primary" type="button" disabled={working || busy || !deletePreparation} onClick={() => void remove()}>Confirm delete</button> : <button className="button button-secondary" type="button" disabled={working || busy || !selected.mutable} onClick={() => void prepareDelete()}>Delete…</button>}</div>
+        <div className="branch-dialog-actions"><button ref={cancelButton} data-cancel autoFocus className="button button-secondary" type="button" disabled={working} onClick={confirmDelete ? () => { setConfirmDelete(false); setDeletePreparation(null); } : checkoutPreparation ? () => setCheckoutPreparation(null) : closeAction}>{confirmDelete ? "Keep tag" : checkoutPreparation ? "Cancel" : "Close"}</button>{checkoutPreparation ? <button id="tag-checkout-confirm" className="button button-primary" type="button" disabled={working || !checkoutConfirmable(selected, checkoutPreparation, busy)} onClick={() => void checkout()}>{working ? "Checking out…" : "Confirm checkout"}</button> : confirmDelete ? <button className="button button-primary" type="button" disabled={working || busy || !deletePreparation} onClick={() => void remove()}>Confirm delete</button> : <button className="button button-secondary" type="button" disabled={working || busy || !selected.mutable} onClick={() => void prepareDelete()}>Delete…</button>}</div></>}
         {(error ?? checkoutFailure) && <p className="error-message" role="alert">{error ?? checkoutFailure}</p>}
       </div>}
     </dialog>

@@ -985,6 +985,23 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
     refreshAfterFetch(path);
   }
 
+  // Pull, push and tag publication (GM-99/GM-103): the network slot blocks other writers, and the refs are read
+  // again once the operation and any action it waited for are done.
+  function syncNetwork(busy: boolean) {
+    setSyncNetworkBusy(busy);
+    changingStatusRef.current = busy;
+    setChangingStatus(busy);
+  }
+
+  function syncFinished(path: string, message: string) {
+    setActivity(message);
+    pendingFetchRefreshRef.current = path;
+    if (!changingStatusRef.current && !committingRef.current && !openingRef.current) {
+      pendingFetchRefreshRef.current = null;
+      refreshAfterFetch(path);
+    }
+  }
+
   function refreshAfterFetch(path: string) {
     void loadRemotes(path);
     void loadBranches(path);
@@ -1487,19 +1504,8 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                 remotes={remotes}
                 networkBusy={fetching || syncNetworkBusy}
                 locked={opening || changingStatus || committing}
-                onNetwork={(busy) => {
-                  setSyncNetworkBusy(busy);
-                  changingStatusRef.current = busy;
-                  setChangingStatus(busy);
-                }}
-                onFinished={(path, message) => {
-                  setActivity(message);
-                  pendingFetchRefreshRef.current = path;
-                  if (!changingStatusRef.current && !committingRef.current && !openingRef.current) {
-                    pendingFetchRefreshRef.current = null;
-                    refreshAfterFetch(path);
-                  }
-                }}
+                onNetwork={syncNetwork}
+                onFinished={syncFinished}
               />
               {REFERENCE_GROUPS.map(({ kind, label }) => kind === "remote" ? (
                 <section className="reference-group remotes-group" aria-label={label} key={kind}>
@@ -1608,6 +1614,10 @@ function App({ initialSettings }: { initialSettings: LoadedSettings }) {
                 }}
                 onChanged={() => { void reloadRepository(repository.path); }}
                 onCheckout={checkoutTag}
+                remotes={remotes?.remotes.map((remote) => remote.name) ?? []}
+                remotesToken={remotes?.token ?? ""}
+                onNetwork={syncNetwork}
+                onFinished={syncFinished}
               />
             </aside>
             <section className="history-panel" aria-label="Commit history">
