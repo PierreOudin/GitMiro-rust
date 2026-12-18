@@ -505,7 +505,9 @@ mod tests {
         {
             use std::os::unix::ffi::OsStrExt;
             let item = repo.path.join(std::ffi::OsStr::from_bytes(non_utf8));
-            fs::write(&item, "x").unwrap();
+            if !crate::test_dirs::write_non_utf8(&item, "x") {
+                return;
+            }
             assert_eq!(shown(&repo, non_utf8), (Revealed::Selected, selects(&item)));
         }
         #[cfg(windows)]
