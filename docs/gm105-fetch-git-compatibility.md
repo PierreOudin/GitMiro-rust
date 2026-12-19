@@ -198,7 +198,7 @@ permissions).
 |---|---|---|
 | Windows 11, Git 2.51.0.windows.1 | `npm test` ; `npm run build` | 77/77 ; OK |
 | | `cargo fmt --check` ; `cargo clippy --all-targets -- -D warnings` | OK ; OK |
-| | `cargo test` | 343 passed / 0 failed / 1 ignored (les 2 tests `#[cfg(unix)]` ne sont pas compilés sous Windows) |
+| | `cargo test` | 343 passed / 0 failed / 1 ignored (le test non UTF-8 de `partial_staging_tests.rs`, `#[cfg(unix)]`, n'est pas compilé sous Windows ; celui de `reveal.rs` l'est et exécute sa branche `#[cfg(windows)]`) |
 | | `npm run tauri build` (Release, MSI + NSIS) | OK (`Cargo.toml` réécrit par l'outil, restauré avant commit) |
 | | E2E Release (voir ci-dessous) | 5 pilotes, tous verts |
 | WSL Ubuntu, Git 2.43.0 (clone `~/gm105`) | `cargo fmt --check` ; `cargo clippy --all-targets -- -D warnings` ; `cargo test` | OK ; OK ; 344/0/1 |

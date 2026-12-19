@@ -599,6 +599,8 @@ fn never_creates_or_moves_the_remote_head_whatever_follow_remote_head_says() {
             "always",
         ]);
     }
+    // A global core.hooksPath would otherwise keep Git from running the hook below.
+    repo.git(&["config", "core.hooksPath", ".git/hooks"]);
     let hook = repo.path.join(".git/hooks/reference-transaction");
     fs::write(
         &hook,
