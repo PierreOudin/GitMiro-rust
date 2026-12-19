@@ -1,8 +1,8 @@
 # GM-105 — Fetch/Pull avec Git 2.48–2.49 et tests de chemins non UTF-8 sur macOS
 
 État : correction produit et adaptation des fixtures livrées sur la branche `fix/GM-105-fetch-git-compatibility`, base
-`main@b05b4df702f87e685cc14431b3a0cb8e25ff93bd`. Validation macOS native **non exécutée** (hors périmètre de cette
-intervention) : voir « Limites » et la checklist en fin de document.
+`main@b05b4df702f87e685cc14431b3a0cb8e25ff93bd`. Validation macOS native exécutée le 2026-12-19 (section 9) ; le smoke
+test fonctionnel dans l'interface macOS reste à faire.
 
 - Correction fetch/pull : `e71b8833` (`fix(fetch): never create or move remote HEAD on Git 2.48-2.49`).
 - Fixtures non UTF-8 : `c5530b2f` (`test: skip non-UTF-8 fixtures only where the file system refuses them`).
@@ -218,31 +218,55 @@ sans `GCM_INTERACTIVE`/`GIT_TERMINAL_PROMPT`/`GIT_ASKPASS` hérités :
 
 ## 8. Limites
 
-- **Aucune exécution macOS native** : ni Apple Git, ni APFS, ni bundle. La correction est prouvée avec Git 2.48.2,
-  2.49.0 et 2.49.1 amont sous Linux. Apple Git 2.49.0 est un dérivé d'Apple : il reste à le vérifier sur Mac.
-- Le chemin « sauté » des tests non UTF-8 n'a jamais été déclenché : aucun système disponible ici ne refuse ces noms
-  avec EILSEQ.
+- Sur macOS (section 9), aucun Apple Git 2.48 ou 2.49 n'a été testé : la version installée est 2.54.0.
+- Sur APFS, les deux tests non UTF-8 sont sautés (EILSEQ) : ils n'y couvrent rien. Ils s'exécutent sous Linux.
 - Les sondes utilisent le transport local (`file`, protocole v2). Les tests Rust couvrent aussi HTTP loopback. Aucun
   hébergeur réel ni SSH réel.
 - Git 2.48.0, 2.48.1, 2.50.0 et 2.50.1 n'ont pas été compilés. Les correctifs de sécurité 2.48.2/2.49.1 ne contiennent
   pas `c834d1a7` (comparaison GitHub) et se comportent comme 2.49.0.
 - Pas de CI finale (consigne) ; la CI Ubuntu/macOS ne lance toujours pas `cargo test` (GM-107).
 
-## 9. Checklist de validation macOS native restant à faire
+## 9. Validation macOS native (2026-12-19)
 
-Sur un Mac Apple Silicon, volume APFS, au SHA candidat exact, dans un clone isolé :
+MacBook Apple M1, macOS 27.3 (26C62), volume APFS, arm64 sans Rosetta, clone isolé. Xcode et CLT 27.3, Apple Git 2.54.0
+(Apple Git-157, `/usr/bin/git`), Git Homebrew 2.49.0, Rust 1.95.0, Node 24.16.0. SHA testé :
+`e5ba0f2a388c6cdc1bb67c1acd142c40bba53864`.
 
-1. Consigner `sw_vers`, `uname -m`, `git --version` (Apple Git, `/usr/bin/git`) et, s'il existe, Git Homebrew.
-2. `npm ci`, `npm test`, `npm run build`.
-3. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`.
-4. `cargo test -- --show-output > test.txt` : attendu 0 échec. `grep skipped: test.txt` doit lister exactement les
-   deux tests non UTF-8, avec EILSEQ (os error 92) ; tout autre `skipped:` est à analyser. Ces deux tests ne valident
-   rien sur APFS.
-5. Les 4 tests fetch/pull et le nouveau test doivent passer **avec Apple Git 2.49.0** ; si Git Homebrew est installé,
-   relancer avec lui en tête du `PATH`.
-6. Sonde : `bash docs/gm105/probe-follow-remote-head.sh /usr/bin "$(mktemp -d)"` ; attendu : les lignes `fix=1` ne
-   créent ni ne déplacent jamais `…/HEAD`.
-7. `npm run tauri build` : `.app` et `.dmg` produits ; lancer l'app (smoke test) sur un dépôt temporaire avec un bare
-   local : ouvrir, historique, status, commit, branches, fetch, pull, push, tags ; vérifier que le fetch ne crée pas
-   `refs/remotes/<nom>/HEAD` (`git for-each-ref refs/remotes`).
-8. Enregistrer versions, SHA, journaux et captures sur GM-106 ; ne revendiquer aucune validation Windows depuis macOS.
+| Vérification | Résultat |
+|---|---|
+| `npm ci` ; `npm test` ; `npm run build` | OK ; 77/77 ; OK |
+| `cargo fmt --check` ; `cargo clippy --locked --all-targets -- -D warnings` | OK ; OK |
+| `cargo test`, Apple Git 2.54.0 | 344 passed / 0 failed / 1 ignored |
+| `cargo test`, Git Homebrew 2.49.0 | 344 passed / 0 failed / 1 ignored |
+| Tests fetch/pull et test de régression, un par commande, sur les deux Git | tous exécutés et réussis |
+| `npm run tauri build` (Release, `CI=true`) | `.app` et `.dmg` arm64 |
+| Lancement depuis le bundle, HOME isolé | processus et fenêtre, sans rapport de crash |
+
+Les deux tests non UTF-8 sont comptés « passed » mais sortent par `skipped:` (EILSEQ, os error 92) : 342 tests sont
+réellement exécutés. Aucun autre `skipped:`.
+
+Avant / après, base `b05b4df7` :
+
+| Git | Base | `e5ba0f2a` |
+|---|---|---|
+| Homebrew 2.49.0 | 336 / **6 failed** / 1 (les six échecs de GM-105) | 344 / 0 / 1 |
+| Apple 2.54.0 | 340 / **2 failed** / 1 (les deux tests non UTF-8) | 344 / 0 / 1 |
+
+Sondes (les dix sections) : sur 2.49.0, `…/HEAD` est créée ou déplacée dans 13 cas sans correction et dans aucun avec ;
+sur Apple 2.54.0, dans aucun cas.
+
+L'échec d'origine attribué à « Apple Git 2.49.0 » venait probablement du Git Homebrew 2.49.0, premier dans le `PATH` de
+ce Mac, qui reproduit les six échecs. Ce n'est pas prouvé : Xcode a été mis à jour depuis.
+
+Après la revue, `b4217b59` force `core.hooksPath` dans le test de régression (aucun code produit modifié). Relancés sur
+ce contenu : `fmt`, `clippy`, `cargo test` avec Apple Git (344 / 0 / 1) et le test de régression sous un
+`core.hooksPath` global avec les deux Git.
+
+### Reste à faire (GM-106)
+
+- Smoke test fonctionnel dans l'interface : non exécuté (autorisations d'automatisation macOS non accordées).
+- Contenu du DMG monté : non vérifié (contrat de licence à accepter par une personne).
+- Signature : le bundle n'est signé qu'ad hoc par l'éditeur de liens et `codesign --verify --deep --strict` échoue
+  (`code has no resources but signature indicates they must be present`). À régler avant toute release macOS ;
+  le comportement de Gatekeeper sur une copie téléchargée n'a pas été testé.
+- Revalider le SHA réellement publié.
