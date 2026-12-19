@@ -1223,7 +1223,9 @@ fn stages_a_hunk_of_a_non_utf8_name_with_quote_path_off() {
     repo.git(&["config", "core.quotePath", "false"]);
     let name = b"caf\xe9.txt";
     let file = repo.path.join(OsStr::from_bytes(name));
-    fs::write(&file, "a\n").unwrap();
+    if !crate::test_dirs::write_non_utf8(&file, "a\n") {
+        return;
+    }
     repo.git(&["add", "--all"]);
     repo.git(&["commit", "--quiet", "-m", "base"]);
     fs::write(&file, "b\n").unwrap();

@@ -570,6 +570,92 @@ fn honours_custom_negative_and_forced_refspecs_atomically() {
     assert_eq!(kept(&repo), before);
 }
 
+/// GM-105: with the refspecs on the command line, Git 2.48 and 2.49 create, and with followRemoteHEAD=always move,
+/// refs/remotes/<name>/HEAD. GitMiro runs every fetch with remote.<name>.followRemoteHEAD=never, whatever the config
+/// and the remote name. The hook records the setting Git ran with, so the fix is checked on every Git version, not only
+/// on those that would write the ref.
+#[test]
+fn never_creates_or_moves_the_remote_head_whatever_follow_remote_head_says() {
+    let up = Upstream::new();
+    let repo = repo_with_work();
+    repo.git(&["remote", "add", "origin", up.url()]);
+    // '.' and '=' in a remote name: `-c` would split the key at the '='.
+    repo.git(&["config", "remote.x.y=z.url", up.url()]);
+    repo.git(&[
+        "config",
+        "remote.x.y=z.fetch",
+        "+refs/heads/*:refs/remotes/x.y=z/*",
+    ]);
+    fetched(&repo, Some("origin"), false);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/keep",
+    ]);
+    for name in ["origin", "x.y=z"] {
+        repo.git(&[
+            "config",
+            &format!("remote.{name}.followRemoteHEAD"),
+            "always",
+        ]);
+    }
+    // A global core.hooksPath would otherwise keep Git from running the hook below.
+    repo.git(&["config", "core.hooksPath", ".git/hooks"]);
+    let hook = repo.path.join(".git/hooks/reference-transaction");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ncat >/dev/null\nif [ \"$1\" = prepared ]; then git config --show-scope --get-regexp \
+         'followremotehead$' >> \"$(git rev-parse --git-dir)/follow-remote-head\"; fi\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(
+        &hook,
+        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .unwrap();
+    let main = up.id("main");
+    let next = up.advance("main", false);
+    let before = kept(&repo);
+
+    let report = fetched(&repo, None, false);
+
+    assert_eq!(
+        outcomes(&report),
+        [("origin", Outcome::Fetched), ("x.y=z", Outcome::Fetched)],
+        "{report:?}"
+    );
+    assert_eq!(
+        one(&report, "origin").changes.as_deref().unwrap(),
+        [change("refs/remotes/origin/main", Some(&main), Some(&next))]
+    );
+    assert_eq!(
+        one(&report, "x.y=z").changes.as_deref().unwrap(),
+        [
+            change("refs/remotes/x.y=z/gone", None, Some(&main)),
+            change("refs/remotes/x.y=z/keep", None, Some(&main)),
+            change("refs/remotes/x.y=z/main", None, Some(&next)),
+            change("refs/remotes/x.y=z/tmp/x", None, Some(&main)),
+        ]
+    );
+    assert_eq!(
+        repo.text(&["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/keep"
+    );
+    assert!(
+        repo.text(&["for-each-ref", "refs/remotes/x.y=z/HEAD"])
+            .is_empty()
+    );
+    let seen = fs::read_to_string(repo.path.join(".git/follow-remote-head")).unwrap();
+    for name in ["origin", "x.y=z"] {
+        assert!(
+            seen.contains(&format!("command\tremote.{name}.followremotehead never")),
+            "{seen}"
+        );
+    }
+    assert_eq!(kept(&repo), before);
+}
+
 #[test]
 fn prunes_only_when_asked_whatever_the_config_and_never_tags() {
     let up = Upstream::new();

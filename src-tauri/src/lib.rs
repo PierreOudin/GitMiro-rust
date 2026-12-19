@@ -4132,6 +4132,32 @@ mod test_dirs {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+
+    /// Writes a file whose name is not UTF-8 (GM-105). `false` only when the file system refuses such a name with
+    /// EILSEQ, as APFS does on macOS: the caller then prints a `skipped:` line and returns, which validates nothing.
+    /// Any other error fails the test.
+    #[cfg(unix)]
+    pub(crate) fn write_non_utf8(path: &std::path::Path, contents: &str) -> bool {
+        // EILSEQ, "Illegal byte sequence": 92 on macOS, 84 on Linux. Not mapped on other systems: any error fails.
+        const EILSEQ: Option<i32> = if cfg!(target_os = "macos") {
+            Some(92)
+        } else if cfg!(target_os = "linux") {
+            Some(84)
+        } else {
+            None
+        };
+        match fs::write(path, contents) {
+            Ok(()) => true,
+            Err(error) if EILSEQ.is_some() && error.raw_os_error() == EILSEQ => {
+                eprintln!(
+                    "skipped: the file system refuses the non-UTF-8 name {} ({error})",
+                    path.display()
+                );
+                false
+            }
+            Err(error) => panic!("could not write {}: {error}", path.display()),
+        }
+    }
 }
 
 #[cfg(test)]

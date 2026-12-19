@@ -1,0 +1,229 @@
+# git version 2.49.0 (/opt/git-2.49.0/bin/git)
+## 1. origin/HEAD absent, configured refspec passed explicitly (fetch_one), followRemoteHEAD values
+absent frh=unset fix=0 | exit=0
+    > refs/remotes/origin/HEAD ebe8a09 refs/remotes/origin/main
+    > refs/remotes/origin/gone ebe8a09
+    > refs/remotes/origin/keep ebe8a09
+    > refs/remotes/origin/main ebe8a09
+    > refs/remotes/origin/tmp/x ebe8a09
+absent frh=unset fix=1 | exit=0
+    > refs/remotes/origin/gone ebe8a09
+    > refs/remotes/origin/keep ebe8a09
+    > refs/remotes/origin/main ebe8a09
+    > refs/remotes/origin/tmp/x ebe8a09
+absent frh=create fix=0 | exit=0
+    > refs/remotes/origin/HEAD ebe8a09 refs/remotes/origin/main
+    > refs/remotes/origin/gone ebe8a09
+    > refs/remotes/origin/keep ebe8a09
+    > refs/remotes/origin/main ebe8a09
+    > refs/remotes/origin/tmp/x ebe8a09
+absent frh=create fix=1 | exit=0
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+absent frh=warn fix=0 | exit=0
+    > refs/remotes/origin/HEAD ff5c245 refs/remotes/origin/main
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+absent frh=warn fix=1 | exit=0
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+absent frh=always fix=0 | exit=0
+    > refs/remotes/origin/HEAD ff5c245 refs/remotes/origin/main
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+absent frh=always fix=1 | exit=0
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+absent frh=never fix=0 | exit=0
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+absent frh=never fix=1 | exit=0
+    > refs/remotes/origin/gone ff5c245
+    > refs/remotes/origin/keep ff5c245
+    > refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/tmp/x ff5c245
+## 2. origin/HEAD present, same target as the remote HEAD
+present-same frh=unset fix=0 | exit=0
+    < refs/remotes/origin/HEAD ff5c245 refs/remotes/origin/main
+    > refs/remotes/origin/HEAD 5c7bc6c refs/remotes/origin/main
+    < refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/main 5c7bc6c
+present-same frh=unset fix=1 | exit=0
+    < refs/remotes/origin/HEAD ff5c245 refs/remotes/origin/main
+    > refs/remotes/origin/HEAD 5c7bc6c refs/remotes/origin/main
+    < refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/main 5c7bc6c
+present-same frh=always fix=0 | exit=0
+    < refs/remotes/origin/HEAD ff5c245 refs/remotes/origin/main
+    > refs/remotes/origin/HEAD 089038e refs/remotes/origin/main
+    < refs/remotes/origin/main ff5c245
+    > refs/remotes/origin/main 089038e
+present-same frh=always fix=1 | exit=0
+    < refs/remotes/origin/HEAD 317c8ab refs/remotes/origin/main
+    > refs/remotes/origin/HEAD 9414530 refs/remotes/origin/main
+    < refs/remotes/origin/main 317c8ab
+    > refs/remotes/origin/main 9414530
+## 3. origin/HEAD present, remote HEAD different (local -> origin/keep, remote -> main)
+different frh=unset fix=0 | exit=0
+    refs/remotes unchanged
+different frh=unset fix=1 | exit=0
+    refs/remotes unchanged
+different frh=create fix=0 | exit=0
+    refs/remotes unchanged
+different frh=create fix=1 | exit=0
+    refs/remotes unchanged
+different frh=warn fix=0 | exit=0
+    refs/remotes unchanged
+    stderr: hint: Run 'git remote set-head origin main' to follow the change, or set
+    stderr: hint: 'remote.origin.followRemoteHEAD' configuration option to a different value
+    stderr: hint: if you do not want to see this message. Specifically running
+    stderr: hint: 'git config set remote.origin.followRemoteHEAD warn-if-not-branch-main'
+different frh=warn fix=1 | exit=0
+    refs/remotes unchanged
+different frh=always fix=0 | exit=0
+    < refs/remotes/origin/HEAD 317c8ab refs/remotes/origin/keep
+    > refs/remotes/origin/HEAD 317c8ab refs/remotes/origin/main
+different frh=always fix=1 | exit=0
+    refs/remotes unchanged
+different frh=never fix=0 | exit=0
+    refs/remotes unchanged
+different frh=never fix=1 | exit=0
+    refs/remotes unchanged
+## 4. explicit configured refspecs that do or do not cover the remote HEAD branch (main)
+only +refs/heads/main:refs/remotes/origin/main fix=0 | exit=0
+    > refs/remotes/origin/HEAD 23e6ce7 refs/remotes/origin/main
+    > refs/remotes/origin/main 23e6ce7
+only +refs/heads/main:refs/remotes/origin/main fix=1 | exit=0
+    > refs/remotes/origin/main 23e6ce7
+only +refs/heads/keep:refs/remotes/origin/keep fix=0 | exit=0
+    > refs/remotes/origin/keep 23e6ce7
+only +refs/heads/keep:refs/remotes/origin/keep fix=1 | exit=0
+    > refs/remotes/origin/keep 23e6ce7
+## 5. negative and non-forced refspecs next to the forced default (fetch_tests honours_custom_...)
+negative+forced fix=0 | exit=0
+    > refs/remotes/origin/HEAD 23e6ce7 refs/remotes/origin/main
+    > refs/remotes/origin/gone 23e6ce7
+    > refs/remotes/origin/keep 23e6ce7
+    > refs/remotes/origin/main 23e6ce7
+    > refs/remotes/origin/pinned 23e6ce7
+negative+forced fix=1 | exit=0
+    > refs/remotes/origin/gone 23e6ce7
+    > refs/remotes/origin/keep 23e6ce7
+    > refs/remotes/origin/main 23e6ce7
+    > refs/remotes/origin/pinned 23e6ce7
+## 6. atomicity: the refspec 'pinned' refuses a non fast-forward, so --atomic writes nothing
+refused origin/HEAD=absent frh=unset fix=0 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=absent frh=unset fix=1 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=absent frh=always fix=0 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=absent frh=always fix=1 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=different frh=unset fix=0 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=different frh=unset fix=1 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=different frh=always fix=0 | exit=1
+    refs/remotes unchanged
+refused origin/HEAD=different frh=always fix=1 | exit=1
+    refs/remotes unchanged
+## 7. pull form (pull.rs): required refs/heads/main first, --write-fetch-head
+pull-fetch fix=0 | exit=0
+    > refs/remotes/origin/HEAD 5be4635 refs/remotes/origin/main
+    > refs/remotes/origin/gone 5be4635
+    > refs/remotes/origin/keep 5be4635
+    > refs/remotes/origin/main 5be4635
+    > refs/remotes/origin/tmp/x 5be4635
+pull-fetch fix=1 | exit=0
+    > refs/remotes/origin/gone f422ca8
+    > refs/remotes/origin/keep f422ca8
+    > refs/remotes/origin/main f422ca8
+    > refs/remotes/origin/tmp/x f422ca8
+## 8. contrast, not GitMiro: plain 'git fetch origin' (configured refspecs, none on the command line)
+plain-fetch frh=unset | exit=0
+    > refs/remotes/origin/HEAD f422ca8 refs/remotes/origin/main
+    > refs/remotes/origin/gone f422ca8
+    > refs/remotes/origin/keep f422ca8
+    > refs/remotes/origin/main f422ca8
+    > refs/remotes/origin/tmp/x f422ca8
+plain-fetch frh=never | exit=0
+    > refs/remotes/origin/gone f422ca8
+    > refs/remotes/origin/keep f422ca8
+    > refs/remotes/origin/main f422ca8
+    > refs/remotes/origin/tmp/x f422ca8
+## 9. inherited command-scope config: the fix wins over followRemoteHEAD and keeps the other entries
+scopes seen by the fixed command (last value wins):
+    local	always
+    command	always
+    command	always
+    command	never
+    command	gm105.count kept
+    command	gm105.parameters kept
+inherited-always fix=0 | exit=0
+    < refs/remotes/origin/HEAD f422ca8 refs/remotes/origin/keep
+    > refs/remotes/origin/HEAD f422ca8 refs/remotes/origin/main
+inherited-always fix=1 | exit=0
+    refs/remotes unchanged
+## 10. remote names with '.', '=' and '/' (valid for Git and GitMiro)
+name=my.remote fix=0 | exit=0
+    > refs/remotes/my.remote/HEAD f422ca8 refs/remotes/my.remote/main
+    > refs/remotes/my.remote/gone f422ca8
+    > refs/remotes/my.remote/keep f422ca8
+    > refs/remotes/my.remote/main f422ca8
+    > refs/remotes/my.remote/tmp/x f422ca8
+name=my.remote fix=1 | exit=0
+    > refs/remotes/my.remote/gone f422ca8
+    > refs/remotes/my.remote/keep f422ca8
+    > refs/remotes/my.remote/main f422ca8
+    > refs/remotes/my.remote/tmp/x f422ca8
+name=a=b fix=0 | exit=0
+    > refs/remotes/a=b/HEAD f422ca8 refs/remotes/a=b/main
+    > refs/remotes/a=b/gone f422ca8
+    > refs/remotes/a=b/keep f422ca8
+    > refs/remotes/a=b/main f422ca8
+    > refs/remotes/a=b/tmp/x f422ca8
+name=a=b fix=1 | exit=0
+    > refs/remotes/a=b/gone f422ca8
+    > refs/remotes/a=b/keep f422ca8
+    > refs/remotes/a=b/main f422ca8
+    > refs/remotes/a=b/tmp/x f422ca8
+name=x.y=z fix=0 | exit=0
+    > refs/remotes/x.y=z/HEAD f422ca8 refs/remotes/x.y=z/main
+    > refs/remotes/x.y=z/gone f422ca8
+    > refs/remotes/x.y=z/keep f422ca8
+    > refs/remotes/x.y=z/main f422ca8
+    > refs/remotes/x.y=z/tmp/x f422ca8
+name=x.y=z fix=1 | exit=0
+    > refs/remotes/x.y=z/gone f422ca8
+    > refs/remotes/x.y=z/keep f422ca8
+    > refs/remotes/x.y=z/main f422ca8
+    > refs/remotes/x.y=z/tmp/x f422ca8
+name=team/fork fix=0 | exit=0
+    > refs/remotes/team/fork/HEAD 805d5f3 refs/remotes/team/fork/main
+    > refs/remotes/team/fork/gone 805d5f3
+    > refs/remotes/team/fork/keep 805d5f3
+    > refs/remotes/team/fork/main 805d5f3
+    > refs/remotes/team/fork/tmp/x 805d5f3
+name=team/fork fix=1 | exit=0
+    > refs/remotes/team/fork/gone 805d5f3
+    > refs/remotes/team/fork/keep 805d5f3
+    > refs/remotes/team/fork/main 805d5f3
+    > refs/remotes/team/fork/tmp/x 805d5f3
+why not -c: it splits at the first '=', so remote 'a=b' becomes key 'remote.a':
+    command	remote.a b.followRemoteHEAD=never
+--config-env splits at the last '=':
+    command	remote.a=b.followremotehead never
+# end git version 2.49.0

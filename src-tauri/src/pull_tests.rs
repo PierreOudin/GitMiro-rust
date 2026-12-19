@@ -315,7 +315,7 @@ fn reports_up_to_date_and_ahead_without_running_git_merge() {
 }
 
 #[test]
-fn refuses_diverged_and_unrelated_histories_but_reports_the_fetch() {
+fn refuses_diverged_histories_but_reports_the_fetch() {
     let fx = Fx::new();
     fx.ours.commit_file("mine.txt", "local\n", "local");
     let theirs = fx.push("theirs.txt", "remote\n");
@@ -329,7 +329,11 @@ fn refuses_diverged_and_unrelated_histories_but_reports_the_fetch() {
     // The fetch moved the remote-tracking ref, and says so.
     assert_eq!(id(&fx.ours, "origin/main"), theirs);
     assert_eq!(report.fetch.unwrap().changes.unwrap().len(), 1);
+}
 
+/// Separate from the diverged case (GM-105), so that a failure there does not hide this one.
+#[test]
+fn refuses_unrelated_histories() {
     let fx = Fx::new();
     let tree = format!("{}^{{tree}}", fx.bare(&["rev-parse", "main"]));
     let orphan = fx.bare(&[

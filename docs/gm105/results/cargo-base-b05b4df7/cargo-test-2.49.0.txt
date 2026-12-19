@@ -1,0 +1,755 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/deps/gitmiro-aadadb2b858920fb)
+
+running 343 tests
+test branches::tests::lists_a_detached_head ... ok
+test branches::tests::checks_out_a_local_branch ... ok
+test branches::tests::lists_branches_with_head_upstreams_and_counts ... ok
+test branches::tests::lists_a_diverged_branch ... ok
+test branches::tests::creates_from_a_chosen_commit_and_switches ... ok
+test branches::tests::keeps_the_new_branch_when_git_switched_but_its_outcome_was_lost ... ok
+test branches::tests::carries_local_changes_that_do_not_collide ... ok
+test branches::tests::name_check_runs_no_option ... ok
+test branches::tests::listing_writes_nothing ... ok
+test branches::tests::creates_from_head_and_switches ... ok
+test branches::tests::deletes_a_merged_branch_and_nothing_else ... ok
+test branches::tests::creates_a_tracking_branch_from_a_remote_branch ... ok
+test branches::tests::deletes_a_squash_merged_branch_whose_commits_a_remote_tracking_branch_keeps ... ok
+test branches::tests::keeps_the_new_branch_when_head_cannot_be_read_after_the_switch ... ok
+test branches::tests::reads_settings_of_every_scope_and_leaves_other_files_alone ... ok
+test branches::tests::deletes_a_gone_branch_only_when_its_commits_are_kept ... ok
+test branches::tests::checks_out_a_branch_whose_name_reads_as_an_option ... ok
+test branches::tests::an_unborn_branch_is_not_an_existing_branch ... ok
+test branches::tests::refuses_a_branch_checked_out_in_a_linked_worktree ... ok
+test branches::tests::refuses_a_target_that_moved_since_it_was_shown ... ok
+test branches::tests::reads_and_creates_in_a_sha256_repository ... ok
+test branches::tests::refuses_a_stale_snapshot_when_a_non_utf8_link_target_changed ... ok
+test branches::tests::refuses_creating_a_branch_onto_settings_left_for_its_name ... ok
+test branches::tests::refuses_a_checkout_that_is_not_a_local_branch ... ok
+test branches::tests::refuses_renaming_or_deleting_a_branch_in_a_linked_worktree ... ok
+test branches::tests::refuses_a_stale_snapshot ... ok
+test branches::tests::refuses_leaving_commits_only_a_detached_head_holds ... ok
+test branches::tests::refuses_a_stale_snapshot_when_a_link_a_mode_or_an_odd_name_changed ... ok
+test branches::tests::refuses_a_stale_snapshot_when_only_file_bytes_changed ... ok
+test branches::tests::refuses_name_collisions ... ok
+test branches::tests::refuses_deletes_that_could_lose_commits ... ok
+test branches::tests::refuses_when_the_local_changes_cannot_be_read ... ok
+test branches::tests::refuses_operations_in_progress_and_conflicts ... ok
+test branches::tests::refuses_changes_that_the_switch_would_overwrite ... ok
+test branches::tests::refuses_deletes_of_stale_or_wrong_targets ... ok
+test branches::tests::removes_the_new_branch_when_git_did_not_switch_and_its_outcome_was_lost ... ok
+test branches::tests::removes_the_new_branch_when_the_switch_fails ... ok
+test branches::tests::refuses_unsafe_tracking_branch_requests ... ok
+test branches::tests::reports_a_partly_changed_upstream ... ok
+test branches::tests::removes_a_gone_or_unmapped_upstream ... ok
+test branches::tests::renames_a_branch_with_every_setting_of_its_section ... ok
+test branches::tests::renames_the_current_branch_and_head_follows ... ok
+test branches::tests::reports_a_rename_whose_outcome_was_lost ... ok
+test branches::tests::reports_a_delete_whose_outcome_was_lost_or_unreadable ... ok
+test branches::tests::renames_a_branch_keeping_its_commits_reflog_and_upstream ... ok
+test branches::tests::refuses_renaming_onto_existing_settings_of_any_key ... ok
+test branches::tests::reports_a_rename_whose_upstream_settings_could_not_move ... ok
+test branches::tests::reports_an_upstream_change_whose_outcome_was_lost ... ok
+test branches::tests::reports_a_switch_that_happened_before_git_failed ... ok
+test branches::tests::reports_an_upstream_that_could_not_be_set ... ok
+test branches::tests::refuses_untracked_and_ignored_files_the_switch_would_overwrite ... ok
+test clone_tests::redacts_the_user_info_of_every_url ... ok
+test clone_tests::refuses_a_transport_the_user_config_allows_but_the_app_does_not ... ok
+test clone_tests::names_turned_off_credential_manager_prompts_without_its_stack_trace ... ok
+test clone_tests::refuses_invalid_sources_and_destinations_before_running_git ... ok
+test branches::tests::reports_gits_own_refusal_with_nothing_changed ... ok
+test clone_tests::reports_a_source_folder_that_is_not_a_repository_and_leaves_no_folder ... ok
+test clone_tests::clones_a_local_bare_repository_into_a_path_with_spaces_and_unicode ... ok
+test clone_tests::masks_the_query_and_fragment_of_the_urls_a_failed_clone_names ... ok
+test branches::tests::reports_settings_left_after_deleting_a_branch_with_only_rebase ... ok
+test clone_tests::reports_a_refused_authentication_without_leaking_the_url_user_info ... ok
+test clone_tests::keeps_a_downloaded_clone_whose_checkout_failed ... ok
+test clone_tests::reports_an_unreachable_server_and_leaves_no_folder ... ok
+test branches::tests::reports_upstream_settings_left_after_a_delete ... ok
+test clone_tests::refuses_an_occupied_destination_and_leaves_it_untouched ... ok
+test branches::tests::sets_the_upstream_when_the_switch_happened_before_git_failed ... ok
+test branches::tests::reports_gits_refusal_to_set_an_upstream_with_nothing_changed ... ok
+test clone_tests::cancels_a_clone_and_removes_its_partial_folder ... ok
+test conflict_blocks::tests::finds_conflict_markers_by_their_shape ... ok
+test conflict_blocks::tests::formats_backup_times_in_utc ... ok
+test conflict_blocks::tests::changes_that_touch_form_one_block_and_close_blocks_stay_apart ... ok
+test branches::tests::refuses_invalid_names ... ok
+test conflict_blocks::tests::a_simulated_crash_while_writing_leaves_a_recoverable_backup ... ok
+test conflict_blocks::tests::a_failed_staging_keeps_the_written_file_and_the_backup ... ok
+test conflict_blocks::tests::merges_edits_that_overlap_touch_or_insert_at_the_same_place ... ok
+test conflict_blocks::tests::a_failure_after_the_backup_leaves_the_file_and_index_and_keeps_the_backup ... ok
+test conflict_blocks::tests::a_write_that_fails_midway_puts_the_file_back_and_keeps_the_backup ... ok
+test conflict_blocks::tests::prints_blocks_for_the_jgit_comparison ... ignored, evidence for docs/gm80-conflict-resolution.md, not a check
+test conflict_blocks::tests::adds_a_line_ending_between_sides_without_one_at_the_end_of_the_file ... ok
+test conflict_blocks::tests::reads_hunk_ranges_and_joins_lines ... ok
+test branches::tests::refuses_unsafe_upstream_changes ... ok
+test conflict_blocks::tests::never_replaces_a_backup_with_the_same_name ... ok
+test conflict_blocks::tests::ends_without_a_line_ending_when_only_one_side_lacks_it ... ok
+test conflict_blocks::tests::keeps_both_sides_in_either_order_and_neither_as_a_decision ... ok
+test conflict_blocks::tests::allows_only_block_choices_when_line_endings_are_mixed ... ok
+test conflict_blocks::tests::keeps_crlf_line_endings_for_blocks_and_hand_edits ... ok
+test branches::tests::sets_replaces_and_removes_an_upstream ... ok
+test conflict_blocks::tests::a_failed_or_interrupted_backup_write_changes_nothing ... ok
+test conflict_blocks::tests::reads_an_add_add_conflict_against_an_empty_base ... ok
+test conflict_blocks::tests::refuses_a_file_replaced_by_a_symbolic_link ... ok
+test branches::tests::refuses_unsafe_renames ... ok
+test conflict_blocks::tests::refuses_symlink_submodule_and_both_deleted_index_entries ... ok
+test conflict_blocks::tests::refuses_a_file_with_other_hard_links ... ok
+test conflict_blocks::tests::refuses_a_read_only_file_without_changing_the_index ... ok
+test conflict_blocks::tests::keeps_the_exact_bytes_of_a_file_that_is_not_utf8 ... ok
+test conflict_blocks::tests::keeps_one_backup_per_resolution_in_the_linked_worktree_git_directory ... ok
+test conflict_blocks::tests::refuses_a_backup_folder_others_can_read ... ok
+test conflict_blocks::tests::refuses_a_token_from_another_repository ... ok
+test conflict_blocks::tests::picks_single_lines_from_both_sides ... ok
+test conflict_blocks::tests::refuses_binary_large_filtered_and_one_sided_conflicts_but_keeps_whole_side ... ok
+test conflict_blocks::tests::refuses_when_the_working_tree_changed_after_reading ... ok
+test conflict_blocks::tests::refuses_invalid_paths_and_files_not_in_conflict ... ok
+test conflict_blocks::tests::refuses_when_the_backup_folder_cannot_be_written ... ok
+test conflict_blocks::tests::refuses_an_undecided_block_and_invalid_choices ... ok
+test conflict_blocks::tests::refuses_to_stage_into_a_split_index ... ok
+test conflict_blocks::tests::refuses_when_the_index_changed_after_reading ... ok
+test conflict_side::tests::a_crash_while_backing_up_leaves_the_file_complete_in_the_backup_folder ... ok
+test conflict_blocks::tests::refuses_when_the_backup_folder_cannot_be_created ... ok
+test conflict_blocks::tests::refuses_while_another_git_holds_the_index_lock ... ok
+test conflict_blocks::tests::splits_two_separate_blocks_and_stages_the_chosen_sides ... ok
+test clone_tests::abandons_a_stalled_http_transfer_and_removes_its_partial_folder ... ok
+test conflict_blocks::tests::writes_the_working_tree_form_with_autocrlf ... ok
+test conflict_side::tests::keeps_a_deletion_in_a_sha256_repository ... ok
+test conflict_side::tests::a_failed_checkout_puts_the_file_back ... ok
+test conflict_side::tests::keeps_a_symbolic_link_side_and_backs_up_the_file_in_its_place ... ok
+test conflict_side::tests::keeps_a_binary_side_byte_for_byte ... ok
+test conflict_side::tests::a_failed_staging_keeps_the_kept_side_and_the_backup ... ok
+test conflict_blocks::tests::resolves_one_of_two_conflicting_files_without_touching_the_other ... ok
+test conflict_side::tests::refuses_to_replace_a_folder ... ok
+test conflict_side::tests::keeps_the_current_side_of_one_file_and_leaves_its_neighbours ... ok
+test conflict_side::tests::moves_a_symbolic_link_in_the_working_tree_as_a_link ... ok
+test fetch::tests::checks_fetch_urls ... ok
+test conflict_side::tests::keeps_a_deletion_and_backs_up_the_modified_file ... ok
+test conflict_side::tests::a_failed_backup_changes_nothing ... ok
+test conflict_side::tests::resolves_a_both_deleted_conflict_without_a_backup ... ok
+test conflict_blocks::tests::writes_a_result_edited_by_hand_and_refuses_conflict_markers ... ok
+test conflict_side::tests::refuses_when_the_index_changed_after_opening ... ok
+test conflict_side::tests::stages_a_submodule_side_without_touching_its_folder ... ok
+test conflict_side::tests::refuses_while_another_git_holds_the_index_lock ... ok
+test conflict_side::tests::refuses_when_the_file_changed_after_opening ... ok
+test conflict_side::tests::reads_without_changing_anything_and_backs_up_edits_made_before_opening ... ok
+test fetch::tests::a_repository_without_remotes_has_nothing_to_fetch ... ok
+test fetch::tests::runs_one_fetch_at_a_time_and_cancels_only_the_one_named ... ok
+test fetch::tests::a_cancel_sent_before_the_fetch_starts_still_applies ... ok
+test fetch::tests::honours_custom_negative_and_forced_refspecs_atomically ... FAILED
+test fetch::tests::fetches_one_remote_and_reports_each_ref_change ... FAILED
+test partial_staging_tests::builds_creation_patches_and_refuses_unstaging_all_of_a_new_file ... ok
+test conflict_blocks::tests::backs_up_edits_made_by_hand_before_the_conflict_was_shown ... ok
+test partial_staging_tests::builds_stage_and_unstage_patches_with_shifted_starts ... ok
+test fetch::tests::an_upstream_set_during_a_fetch_all_does_not_stop_the_next_remotes ... ok
+test fetch::tests::reports_an_authentication_failure_without_any_secret ... ok
+test fetch::tests::reports_the_refs_git_wrote_before_it_was_cancelled ... ok
+test partial_staging_tests::parses_hunks_keeping_carriage_returns_markers_and_empty_context_lines ... ok
+test partial_staging_tests::refuses_a_line_after_an_unselected_end_of_file_change ... ok
+test partial_staging_tests::applies_several_hunks_in_one_call_whatever_their_order_in_the_selection ... ok
+test partial_staging_tests::keeps_three_context_lines_whatever_git_diff_opts ... ok
+test partial_staging_tests::refuses_invalid_selections_and_unsafe_headers_without_building_a_patch ... ok
+test partial_staging_tests::reports_a_clean_repository_as_empty ... ok
+test fetch::tests::refuses_remotes_changed_since_they_were_shown ... ok
+test fetch::tests::fetches_every_remote_and_goes_on_after_a_failing_one ... ok
+test partial_staging_tests::offers_no_hunks_for_a_type_change_from_an_empty_file ... ok
+test fetch::tests::refuses_refspecs_and_remotes_that_write_outside_their_namespace ... ok
+test partial_staging_tests::ignores_repository_diff_and_apply_settings ... ok
+test fetch::tests::cancels_the_running_fetch_and_starts_no_other ... FAILED
+test partial_staging_tests::moves_later_hunks_by_the_lines_selected_before_them_in_both_directions ... ok
+test partial_staging_tests::refuses_a_stale_snapshot_and_a_locked_index_without_change ... ok
+test partial_staging_tests::stages_a_hunk_of_a_non_utf8_name_with_quote_path_off ... ok
+test partial_staging_tests::stages_content_and_keeps_the_index_mode_on_a_mode_change ... ok
+test fetch::tests::waits_for_the_mutation_lock_and_blocks_remote_changes_while_it_runs ... ok
+test pull::tests::blocks_index_and_branch_writers_only_while_a_pull_runs ... ok
+test fetch::tests::prunes_only_when_asked_whatever_the_config_and_never_tags ... ok
+test partial_staging_tests::reports_a_real_rename_with_unicode_and_spaces_and_stages_its_new_side_by_hunk ... ok
+test partial_staging_tests::unstages_part_of_a_new_file_without_a_head_and_refuses_all_of_it ... ok
+test fetch::tests::a_fetch_and_a_remote_change_started_together_never_both_go_through ... ok
+test partial_staging_tests::stages_single_lines_of_crlf_content_with_autocrlf_false_and_true ... ok
+test partial_staging_tests::stages_and_unstages_single_lines_of_adjacent_removals_and_additions ... ok
+test partial_staging_tests::stages_a_removed_line_without_its_addition_and_unstages_one_added_line ... ok
+test partial_staging_tests::stages_and_unstages_one_hunk_of_two_in_either_order ... ok
+test fetch::tests::refuses_urls_transports_and_names_it_cannot_bound ... ok
+test partial_staging_tests::stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines ... ok
+test partial_staging_tests::refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_without_change ... ok
+test partial_staging_tests::stages_untracked_and_intent_to_add_files_line_by_line ... ok
+test fetch::tests::refuses_to_fetch_while_fetch_bundle_uri_is_set ... ok
+test pull::tests::cancels_a_hanging_fetch_and_leaves_the_branch ... ok
+test pull::tests::asks_for_a_new_confirmation_when_the_remote_moved_since_shown ... ok
+test pull::tests::keeps_configured_prune_off_and_other_branches_and_tags_untouched ... ok
+test pull::tests::fast_forwards_exactly_to_the_fetched_id_and_touches_nothing_else ... ok
+test pull::tests::overrides_pull_and_merge_settings_that_would_widen_the_fast_forward ... ok
+test fetch::tests::stops_a_stalled_transfer_as_timed_out ... ok
+test pull::tests::pulls_through_a_custom_single_refspec ... ok
+test pull::tests::pulls_the_branch_of_a_linked_worktree ... ok
+test pull::tests::cancels_only_before_the_fast_forward_starts ... ok
+test pull::tests::never_updates_submodules_even_when_configured_to ... ok
+test pull::tests::refuses_an_upstream_deleted_on_the_remote_even_with_its_tracking_ref_left ... ok
+test pull::tests::refuses_a_page_whose_tokens_or_upstream_changed_since_shown ... ok
+test push::tests::credential_helper_is_frozen_and_its_stderr_stays_private ... ok
+test pull::tests::reports_an_authentication_failure_without_any_secret ... ok
+test pull::tests::refuses_diverged_and_unrelated_histories_but_reports_the_fetch ... FAILED
+test pull::tests::honours_the_signature_policy_and_reports_git_refusing ... ok
+test pull::tests::keeps_untracked_and_ignored_files_git_would_overwrite ... ok
+test push::tests::graph_analysis_never_fetches_missing_promisor_objects ... ok
+test push::tests::graph_analysis_ignores_replace_and_refuses_grafts_shallow_and_missing_objects ... ok
+test push::tests::confirmed_push_stays_pinned_if_hook_changes_destination_and_branch ... ok
+test push::tests::distinct_fetch_url_does_not_get_a_tracking_ref_from_the_push_destination ... ok
+test pull::tests::reports_up_to_date_and_ahead_without_running_git_merge ... ok
+test push::tests::client_hook_and_server_refusals_do_not_advance_the_remote ... ok
+test push::tests::frozen_transport_ignores_temporary_rewrites_additional_urls_and_includes ... ok
+test push::tests::preview_is_local_redacted_and_rejects_ambiguous_destinations ... ok
+test push::tests::push_slot_excludes_sync_and_index_writers_until_drop ... ok
+test push::tests::preview_refuses_mirror_custom_vcs_and_unsupported_signing ... ok
+test push::tests::normal_push_refuses_unborn_detached_and_missing_remote_history ... ok
+test push::tests::http_push_can_be_interrupted_after_the_pack_request_starts ... ok
+test push::tests::push_observation_never_follows_http_redirects_and_omits_raw_errors ... ok
+test push::tests::tag_publication::tag_publication_holds_the_shared_network_slot_and_blocks_repository_switch ... ok
+test pull::tests::runs_hooks_and_reports_what_git_reached ... ok
+test pull::tests::refuses_after_the_fetch_when_the_repository_changed_meanwhile ... ok
+test push::tests::confirmed_push_runs_hook_in_live_worktree_and_sends_only_confirmed_ref ... ok
+test push::tests::force_confirmation_requires_exact_name_and_normal_refuses_divergence ... ok
+test push::tests::tag_publication::tag_publication_refuses_ambiguous_or_unsupported_transports_and_hides_secrets ... ok
+test regression_tests::a_clean_non_merge_state_still_refuses_an_empty_commit ... ok
+test push::tests::tag_publication::http_tag_publication_can_be_interrupted_without_leaking_the_url ... ok
+test push::tests::worktree_push_url_is_captured_with_the_worktree_identity ... ok
+test regression_tests::a_hook_rejecting_a_large_message_still_reports_its_own_output ... ok
+test regression_tests::a_non_utf8_commit_draft_does_not_block_opening ... ok
+test push::tests::cancelled_push_rechecks_its_frozen_destination_without_retrying ... ok
+test regression_tests::a_terminal_commit_does_not_leave_a_stale_draft ... ok
+test regression_tests::never_runs_a_repository_configured_fsmonitor_command ... ok
+test push::tests::tag_publication::concurrent_remote_tag_creation_is_never_replaced_or_claimed ... ok
+test regression_tests::only_the_opened_repository_is_accepted_by_commands ... ok
+test push::tests::observation_and_confirmation_bind_full_snapshot_and_exact_remote_ref ... ok
+test regression_tests::repository_cannot_switch_while_pull_or_push_runs ... ok
+test regression_tests::never_runs_a_repository_configured_signature_program ... ok
+test push::tests::tag_publication::tag_publication_stays_pinned_when_a_hook_moves_the_tag_and_redirects_the_remote ... ok
+test regression_tests::tag_checkout_is_refused_while_a_fetch_pull_or_push_runs ... ok
+test regression_tests::commits_a_merge_whose_resolved_index_equals_head ... ok
+test regression_tests::reads_the_identity_from_included_config_files ... ok
+test push::tests::tag_publication::existing_remote_tags_are_reported_or_refused_without_any_push ... ok
+test pull::tests::refuses_a_confirmation_of_another_id_or_after_the_repository_changed ... ok
+test regression_tests::resolves_a_both_deleted_conflict ... ok
+test regression_tests::stops_a_git_process_that_never_finishes ... ok
+test remotes::tests::lists_nothing_in_a_repository_without_remotes ... ok
+test push::tests::tag_publication::tag_publication_sends_only_the_exact_lightweight_and_signed_tag_objects ... ok
+test push::tests::force_with_lease_requires_exact_confirmation_and_refuses_a_moved_ref ... ok
+test push::tests::tag_publication::cancelled_tag_publication_is_rechecked_at_its_frozen_destination_without_retry ... ok
+test remotes::tests::reads_refspecs_as_git_does ... ok
+test remotes::tests::redacts_user_info_query_and_fragment ... ok
+test remotes::tests::masks_the_urls_git_prints_after_an_insteadof_rewrite ... ok
+test remotes::tests::keeps_shell_syntax_literal ... ok
+test remotes::tests::lists_urls_refspecs_refs_scopes_and_prune_settings ... ok
+test push::tests::tracking_hook_refusal_preserves_push_success_and_skips_upstream ... ok
+test remotes::tests::never_shows_a_url_named_by_a_setting_the_removal_lists ... ok
+test remotes::tests::checks_existing_remotes_whose_names_gitmiro_would_not_create ... ok
+test remotes::tests::refuses_removals_whose_effects_are_not_bounded ... ok
+test remotes::tests::reports_a_partial_add_as_it_is ... ok
+test remotes::tests::tells_included_entries_from_the_repository_config ... ok
+test remotes::tests::detects_namespace_collisions_and_leftovers ... ok
+test remotes::tests::tells_names_windows_can_store ... ok
+test reveal::tests::a_missing_parent_folder_opens_the_repository_root ... ok
+test remotes::tests::edits_urls_and_keeps_every_other_setting_byte_for_byte ... ok
+test reveal::tests::a_package_folder_is_shown_not_launched ... ok
+test push::tests::publication_uses_empty_lease_and_sets_upstream_only_on_request ... ok
+test remotes::tests::removes_exactly_what_the_confirmation_showed ... ok
+test reveal::tests::a_nested_repository_listed_with_a_slash_is_selected_itself ... ok
+test reveal::tests::a_deleted_or_renamed_away_file_opens_its_closest_existing_folder ... ok
+test remotes::tests::reports_a_finished_action_whose_outcome_was_lost ... ok
+test reveal::tests::an_unreadable_item_is_an_error_not_a_deleted_file ... ok
+test reveal::tests::falls_back_to_the_folder_then_reports_a_missing_file_manager ... ok
+test reveal::tests::keeps_spaces_accents_unicode_and_commas_in_one_argument ... ok
+test reveal::tests::never_follows_a_link_out_of_the_repository ... ok
+test settings::tests::a_custom_theme_must_match_the_kotlin_format_exactly ... ok
+test remotes::tests::adds_remotes_with_every_accepted_url_form ... ok
+test reveal::tests::refuses_paths_that_leave_the_repository_before_starting_anything ... ok
+test remotes::tests::never_sends_a_stored_secret_and_never_stores_a_masked_value ... ok
+test settings::tests::a_custom_theme_without_its_colors_is_never_saved ... ok
+test regression_tests::opens_a_repository_with_thousands_of_long_references ... ok
+test reveal::tests::reports_names_the_os_cannot_represent ... ok
+test settings::tests::a_file_from_a_newer_version_is_never_replaced ... ok
+test settings::tests::a_custom_theme_survives_a_restart_with_the_kotlin_keys ... ok
+test reveal::tests::selects_files_and_directories_in_their_folder ... ok
+test settings::tests::first_launch_gives_defaults_and_writes_nothing ... ok
+test settings::tests::an_unreadable_file_is_reported_and_never_replaced ... ok
+test settings::tests::an_unwritable_config_folder_is_reported ... ok
+test settings::tests::a_failed_write_keeps_the_old_file ... ok
+test settings::tests::the_page_must_send_a_complete_known_settings_object ... ok
+test reveal::tests::never_changes_the_index_the_worktree_or_git_files ... ok
+test settings::tests::saved_settings_survive_a_restart ... ok
+test settings::tests::kotlin_and_gitnuro_folders_are_left_alone ... ok
+test settings::tests::an_interrupted_save_leaves_the_previous_settings ... ok
+test settings::tests::a_version_1_file_keeps_its_theme_and_is_migrated_on_the_next_save ... ok
+test settings::tests::a_corrupt_or_truncated_file_gives_defaults_and_is_kept_on_save ... ok
+test remotes::tests::refuses_edits_it_cannot_make_without_loss ... ok
+test remotes::tests::reports_a_removal_git_stopped_part_way ... ok
+test tags::tests::creation_refuses_a_symbolic_tag_introduced_after_preparation_without_touching_its_target ... ok
+test tags::tests::creation_snapshot_is_bound_to_the_repository_identity ... ok
+test tags::tests::delete_ref_replaced_by_a_symbolic_ref_keeps_the_branch_untouched ... ok
+test remotes::tests::refuses_every_mutation_on_a_stale_token ... ok
+test tags::tests::a_missing_promisor_blob_is_not_fetched_by_the_checkout ... ok
+test regression_tests::a_commit_does_not_wait_for_a_process_its_hook_left_running ... ok
+test tags::tests::a_failing_post_checkout_hook_reports_the_detached_head_it_left ... ok
+test tags::tests::a_reference_transaction_hook_refusing_head_is_reported_without_claiming_a_rollback ... ok
+test tags::tests::a_reference_transaction_hook_can_reject_preparation_without_installing_the_tag ... ok
+test tags::tests::concurrent_lightweight_creation_has_one_atomic_winner ... ok
+test tags::tests::deletes_a_packed_direct_tag_by_its_direct_object_id ... ok
+test tags::tests::a_tag_moved_after_preparation_is_stale_and_the_old_commit_is_not_checked_out ... ok
+test tags::tests::force_sign_policy_alone_refuses_an_unchecked_choice_without_installing_a_ref ... ok
+test tags::tests::listing_missing_promisor_tag_objects_does_not_fetch_them ... ok
+test tags::tests::creation_uses_the_prepared_commit_even_after_head_moves ... ok
+test tags::tests::prepared_verification_failure_aborts_and_releases_the_ref_lock ... ok
+test tags::tests::prepared_transactions_refuse_valid_and_dangling_symbolic_tags_without_changing_targets ... ok
+test tags::tests::lists_lightweight_annotated_nested_tree_and_blob_without_conflating_objects ... ok
+test push::tests::tag_publication::tag_publication_snapshot_is_bound_to_the_tag_the_repository_and_the_transport ... ok
+test tags::tests::preserves_non_utf8_annotations_as_lossy_display_and_marks_them ... ok
+test tags::tests::checks_out_lightweight_and_annotated_tags_on_their_exact_commits_keeping_files_and_refs ... ok
+test tags::tests::explicit_signing_never_leaves_an_unsigned_tag_when_the_signer_is_missing ... ok
+test tags::tests::refuses_symbolic_tag_targets_for_prepare_and_delete ... ok
+test tags::tests::replace_refs_do_not_change_tag_object_type_or_target_oid ... ok
+test tags::tests::reports_missing_objects_and_symbolic_refs_as_unavailable ... ok
+test tags::tests::force_sign_annotated_still_allows_explicit_lightweight_tags ... ok
+test tests::caps_reader_output_and_reports_truncation ... ok
+test tags::tests::dirty_index_or_worktree_blocks_the_checkout ... ok
+test tests::drops_incomplete_rename_from_capped_status_output ... ok
+test tags::tests::lists_and_creates_tags_in_a_sha256_repository ... ok
+test tests::history_includes_unmerged_branches_and_peels_annotated_tags ... ok
+test tests::lays_out_merge_lanes_and_preserves_lane_state_across_pages ... ok
+test tests::paginates_commits_without_dropping_the_next_page_marker ... ok
+test tests::pagination_only_accepts_full_commit_ids ... ok
+test tags::tests::stale_delete_does_not_remove_a_moved_ref ... ok
+test tests::parses_nul_delimited_git_log_records ... ok
+test tests::parses_porcelain_v2_staged_unstaged_untracked_conflict_and_rename_paths ... ok
+test tests::preserves_non_utf8_paths_and_marks_capped_status_output ... ok
+test tests::rejects_invalid_graph_cursors_before_git_is_called ... ok
+test tests::rejects_malformed_porcelain_v2_records ... ok
+test tests::reports_a_clear_error_for_a_directory_without_a_git_repository ... ok
+test tests::pagination_stays_on_the_head_captured_when_repository_opens ... ok
+test tags::tests::explicitly_signed_ssh_tag_is_reported_as_present_and_verifies_when_tooling_exists ... ok
+test tags::tests::no_checkout_without_the_prepared_token ... ok
+test tests::unborn_branch_is_not_reported_as_detached_head ... ok
+test tags::tests::head_or_local_files_changed_after_preparation_are_stale ... ok
+test tags::tests::replace_refs_block_the_checkout ... ok
+test tests::unstages_a_new_file_without_a_head_and_keeps_worktree_content ... ok
+Auto-merging conflict[1].txt
+CONFLICT (content): Merge conflict in conflict[1].txt
+CONFLICT (modify/delete): delete.txt deleted in incoming and modified in HEAD.  Version HEAD of delete.txt left in tree.
+Auto-merging invalid.txt
+CONFLICT (content): Merge conflict in invalid.txt
+Auto-merging large.txt
+CONFLICT (content): Merge conflict in large.txt
+Automatic merge failed; fix conflicts and then commit the result.
+test tags::tests::rejects_stale_creation_policy_incompatible_names_and_sha256_length_mismatch ... ok
+test tags::tests::signature_presence_requires_an_armor_block_and_policy_changes_stale_the_preparation ... ok
+test tests::returns_hook_stderr_and_keeps_commit_draft_on_rejection ... ok
+test tests::kills_the_whole_process_group_of_a_clone ... ok
+test tests::commits_only_staged_changes_amends_previous_commit_and_persists_draft ... ok
+test tests::stages_only_the_requested_literal_status_path ... ok
+test tags::tests::creates_exact_lightweight_and_annotated_targets_then_deletes_by_ref_oid ... ok
+test tests::resolves_conflicts_by_exact_requested_side ... ok
+test tags::tests::tree_blob_unresolved_and_symbolic_tags_cannot_be_prepared ... ok
+test tags::tests::untracked_or_ignored_files_in_the_way_are_never_overwritten ... ok
+test tags::tests::operations_in_progress_detached_orphans_and_hidden_layouts_block_the_checkout ... ok
+test remotes::tests::refuses_invalid_names_and_urls ... ok
+test pull::tests::refuses_before_the_fetch_what_it_cannot_pull_safely ... ok
+
+successes:
+
+---- conflict_blocks::tests::a_simulated_crash_while_writing_leaves_a_recoverable_backup stdout ----
+
+thread 'conflict_blocks::tests::a_simulated_crash_while_writing_leaves_a_recoverable_backup' (100662) panicked at src/conflict_blocks.rs:1091:9:
+simulated crash at mid-write
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- conflict_blocks::tests::a_failed_or_interrupted_backup_write_changes_nothing stdout ----
+
+thread 'conflict_blocks::tests::a_failed_or_interrupted_backup_write_changes_nothing' (100573) panicked at src/conflict_blocks.rs:1091:9:
+simulated crash at backup-write
+
+---- conflict_side::tests::a_crash_while_backing_up_leaves_the_file_complete_in_the_backup_folder stdout ----
+
+thread 'conflict_side::tests::a_crash_while_backing_up_leaves_the_file_complete_in_the_backup_folder' (106303) panicked at src/conflict_blocks.rs:1091:9:
+simulated crash at backup-write
+
+
+successes:
+    branches::tests::an_unborn_branch_is_not_an_existing_branch
+    branches::tests::carries_local_changes_that_do_not_collide
+    branches::tests::checks_out_a_branch_whose_name_reads_as_an_option
+    branches::tests::checks_out_a_local_branch
+    branches::tests::creates_a_tracking_branch_from_a_remote_branch
+    branches::tests::creates_from_a_chosen_commit_and_switches
+    branches::tests::creates_from_head_and_switches
+    branches::tests::deletes_a_gone_branch_only_when_its_commits_are_kept
+    branches::tests::deletes_a_merged_branch_and_nothing_else
+    branches::tests::deletes_a_squash_merged_branch_whose_commits_a_remote_tracking_branch_keeps
+    branches::tests::keeps_the_new_branch_when_git_switched_but_its_outcome_was_lost
+    branches::tests::keeps_the_new_branch_when_head_cannot_be_read_after_the_switch
+    branches::tests::listing_writes_nothing
+    branches::tests::lists_a_detached_head
+    branches::tests::lists_a_diverged_branch
+    branches::tests::lists_branches_with_head_upstreams_and_counts
+    branches::tests::name_check_runs_no_option
+    branches::tests::reads_and_creates_in_a_sha256_repository
+    branches::tests::reads_settings_of_every_scope_and_leaves_other_files_alone
+    branches::tests::refuses_a_branch_checked_out_in_a_linked_worktree
+    branches::tests::refuses_a_checkout_that_is_not_a_local_branch
+    branches::tests::refuses_a_stale_snapshot
+    branches::tests::refuses_a_stale_snapshot_when_a_link_a_mode_or_an_odd_name_changed
+    branches::tests::refuses_a_stale_snapshot_when_a_non_utf8_link_target_changed
+    branches::tests::refuses_a_stale_snapshot_when_only_file_bytes_changed
+    branches::tests::refuses_a_target_that_moved_since_it_was_shown
+    branches::tests::refuses_changes_that_the_switch_would_overwrite
+    branches::tests::refuses_creating_a_branch_onto_settings_left_for_its_name
+    branches::tests::refuses_deletes_of_stale_or_wrong_targets
+    branches::tests::refuses_deletes_that_could_lose_commits
+    branches::tests::refuses_invalid_names
+    branches::tests::refuses_leaving_commits_only_a_detached_head_holds
+    branches::tests::refuses_name_collisions
+    branches::tests::refuses_operations_in_progress_and_conflicts
+    branches::tests::refuses_renaming_onto_existing_settings_of_any_key
+    branches::tests::refuses_renaming_or_deleting_a_branch_in_a_linked_worktree
+    branches::tests::refuses_unsafe_renames
+    branches::tests::refuses_unsafe_tracking_branch_requests
+    branches::tests::refuses_unsafe_upstream_changes
+    branches::tests::refuses_untracked_and_ignored_files_the_switch_would_overwrite
+    branches::tests::refuses_when_the_local_changes_cannot_be_read
+    branches::tests::removes_a_gone_or_unmapped_upstream
+    branches::tests::removes_the_new_branch_when_git_did_not_switch_and_its_outcome_was_lost
+    branches::tests::removes_the_new_branch_when_the_switch_fails
+    branches::tests::renames_a_branch_keeping_its_commits_reflog_and_upstream
+    branches::tests::renames_a_branch_with_every_setting_of_its_section
+    branches::tests::renames_the_current_branch_and_head_follows
+    branches::tests::reports_a_delete_whose_outcome_was_lost_or_unreadable
+    branches::tests::reports_a_partly_changed_upstream
+    branches::tests::reports_a_rename_whose_outcome_was_lost
+    branches::tests::reports_a_rename_whose_upstream_settings_could_not_move
+    branches::tests::reports_a_switch_that_happened_before_git_failed
+    branches::tests::reports_an_upstream_change_whose_outcome_was_lost
+    branches::tests::reports_an_upstream_that_could_not_be_set
+    branches::tests::reports_gits_own_refusal_with_nothing_changed
+    branches::tests::reports_gits_refusal_to_set_an_upstream_with_nothing_changed
+    branches::tests::reports_settings_left_after_deleting_a_branch_with_only_rebase
+    branches::tests::reports_upstream_settings_left_after_a_delete
+    branches::tests::sets_replaces_and_removes_an_upstream
+    branches::tests::sets_the_upstream_when_the_switch_happened_before_git_failed
+    clone_tests::abandons_a_stalled_http_transfer_and_removes_its_partial_folder
+    clone_tests::cancels_a_clone_and_removes_its_partial_folder
+    clone_tests::clones_a_local_bare_repository_into_a_path_with_spaces_and_unicode
+    clone_tests::keeps_a_downloaded_clone_whose_checkout_failed
+    clone_tests::masks_the_query_and_fragment_of_the_urls_a_failed_clone_names
+    clone_tests::names_turned_off_credential_manager_prompts_without_its_stack_trace
+    clone_tests::redacts_the_user_info_of_every_url
+    clone_tests::refuses_a_transport_the_user_config_allows_but_the_app_does_not
+    clone_tests::refuses_an_occupied_destination_and_leaves_it_untouched
+    clone_tests::refuses_invalid_sources_and_destinations_before_running_git
+    clone_tests::reports_a_refused_authentication_without_leaking_the_url_user_info
+    clone_tests::reports_a_source_folder_that_is_not_a_repository_and_leaves_no_folder
+    clone_tests::reports_an_unreachable_server_and_leaves_no_folder
+    conflict_blocks::tests::a_failed_or_interrupted_backup_write_changes_nothing
+    conflict_blocks::tests::a_failed_staging_keeps_the_written_file_and_the_backup
+    conflict_blocks::tests::a_failure_after_the_backup_leaves_the_file_and_index_and_keeps_the_backup
+    conflict_blocks::tests::a_simulated_crash_while_writing_leaves_a_recoverable_backup
+    conflict_blocks::tests::a_write_that_fails_midway_puts_the_file_back_and_keeps_the_backup
+    conflict_blocks::tests::adds_a_line_ending_between_sides_without_one_at_the_end_of_the_file
+    conflict_blocks::tests::allows_only_block_choices_when_line_endings_are_mixed
+    conflict_blocks::tests::backs_up_edits_made_by_hand_before_the_conflict_was_shown
+    conflict_blocks::tests::changes_that_touch_form_one_block_and_close_blocks_stay_apart
+    conflict_blocks::tests::ends_without_a_line_ending_when_only_one_side_lacks_it
+    conflict_blocks::tests::finds_conflict_markers_by_their_shape
+    conflict_blocks::tests::formats_backup_times_in_utc
+    conflict_blocks::tests::keeps_both_sides_in_either_order_and_neither_as_a_decision
+    conflict_blocks::tests::keeps_crlf_line_endings_for_blocks_and_hand_edits
+    conflict_blocks::tests::keeps_one_backup_per_resolution_in_the_linked_worktree_git_directory
+    conflict_blocks::tests::keeps_the_exact_bytes_of_a_file_that_is_not_utf8
+    conflict_blocks::tests::merges_edits_that_overlap_touch_or_insert_at_the_same_place
+    conflict_blocks::tests::never_replaces_a_backup_with_the_same_name
+    conflict_blocks::tests::picks_single_lines_from_both_sides
+    conflict_blocks::tests::reads_an_add_add_conflict_against_an_empty_base
+    conflict_blocks::tests::reads_hunk_ranges_and_joins_lines
+    conflict_blocks::tests::refuses_a_backup_folder_others_can_read
+    conflict_blocks::tests::refuses_a_file_replaced_by_a_symbolic_link
+    conflict_blocks::tests::refuses_a_file_with_other_hard_links
+    conflict_blocks::tests::refuses_a_read_only_file_without_changing_the_index
+    conflict_blocks::tests::refuses_a_token_from_another_repository
+    conflict_blocks::tests::refuses_an_undecided_block_and_invalid_choices
+    conflict_blocks::tests::refuses_binary_large_filtered_and_one_sided_conflicts_but_keeps_whole_side
+    conflict_blocks::tests::refuses_invalid_paths_and_files_not_in_conflict
+    conflict_blocks::tests::refuses_symlink_submodule_and_both_deleted_index_entries
+    conflict_blocks::tests::refuses_to_stage_into_a_split_index
+    conflict_blocks::tests::refuses_when_the_backup_folder_cannot_be_created
+    conflict_blocks::tests::refuses_when_the_backup_folder_cannot_be_written
+    conflict_blocks::tests::refuses_when_the_index_changed_after_reading
+    conflict_blocks::tests::refuses_when_the_working_tree_changed_after_reading
+    conflict_blocks::tests::refuses_while_another_git_holds_the_index_lock
+    conflict_blocks::tests::resolves_one_of_two_conflicting_files_without_touching_the_other
+    conflict_blocks::tests::splits_two_separate_blocks_and_stages_the_chosen_sides
+    conflict_blocks::tests::writes_a_result_edited_by_hand_and_refuses_conflict_markers
+    conflict_blocks::tests::writes_the_working_tree_form_with_autocrlf
+    conflict_side::tests::a_crash_while_backing_up_leaves_the_file_complete_in_the_backup_folder
+    conflict_side::tests::a_failed_backup_changes_nothing
+    conflict_side::tests::a_failed_checkout_puts_the_file_back
+    conflict_side::tests::a_failed_staging_keeps_the_kept_side_and_the_backup
+    conflict_side::tests::keeps_a_binary_side_byte_for_byte
+    conflict_side::tests::keeps_a_deletion_and_backs_up_the_modified_file
+    conflict_side::tests::keeps_a_deletion_in_a_sha256_repository
+    conflict_side::tests::keeps_a_symbolic_link_side_and_backs_up_the_file_in_its_place
+    conflict_side::tests::keeps_the_current_side_of_one_file_and_leaves_its_neighbours
+    conflict_side::tests::moves_a_symbolic_link_in_the_working_tree_as_a_link
+    conflict_side::tests::reads_without_changing_anything_and_backs_up_edits_made_before_opening
+    conflict_side::tests::refuses_to_replace_a_folder
+    conflict_side::tests::refuses_when_the_file_changed_after_opening
+    conflict_side::tests::refuses_when_the_index_changed_after_opening
+    conflict_side::tests::refuses_while_another_git_holds_the_index_lock
+    conflict_side::tests::resolves_a_both_deleted_conflict_without_a_backup
+    conflict_side::tests::stages_a_submodule_side_without_touching_its_folder
+    fetch::tests::a_cancel_sent_before_the_fetch_starts_still_applies
+    fetch::tests::a_fetch_and_a_remote_change_started_together_never_both_go_through
+    fetch::tests::a_repository_without_remotes_has_nothing_to_fetch
+    fetch::tests::an_upstream_set_during_a_fetch_all_does_not_stop_the_next_remotes
+    fetch::tests::checks_fetch_urls
+    fetch::tests::fetches_every_remote_and_goes_on_after_a_failing_one
+    fetch::tests::prunes_only_when_asked_whatever_the_config_and_never_tags
+    fetch::tests::refuses_refspecs_and_remotes_that_write_outside_their_namespace
+    fetch::tests::refuses_remotes_changed_since_they_were_shown
+    fetch::tests::refuses_to_fetch_while_fetch_bundle_uri_is_set
+    fetch::tests::refuses_urls_transports_and_names_it_cannot_bound
+    fetch::tests::reports_an_authentication_failure_without_any_secret
+    fetch::tests::reports_the_refs_git_wrote_before_it_was_cancelled
+    fetch::tests::runs_one_fetch_at_a_time_and_cancels_only_the_one_named
+    fetch::tests::stops_a_stalled_transfer_as_timed_out
+    fetch::tests::waits_for_the_mutation_lock_and_blocks_remote_changes_while_it_runs
+    partial_staging_tests::applies_several_hunks_in_one_call_whatever_their_order_in_the_selection
+    partial_staging_tests::builds_creation_patches_and_refuses_unstaging_all_of_a_new_file
+    partial_staging_tests::builds_stage_and_unstage_patches_with_shifted_starts
+    partial_staging_tests::ignores_repository_diff_and_apply_settings
+    partial_staging_tests::keeps_three_context_lines_whatever_git_diff_opts
+    partial_staging_tests::moves_later_hunks_by_the_lines_selected_before_them_in_both_directions
+    partial_staging_tests::offers_no_hunks_for_a_type_change_from_an_empty_file
+    partial_staging_tests::parses_hunks_keeping_carriage_returns_markers_and_empty_context_lines
+    partial_staging_tests::refuses_a_line_after_an_unselected_end_of_file_change
+    partial_staging_tests::refuses_a_stale_snapshot_and_a_locked_index_without_change
+    partial_staging_tests::refuses_binary_submodule_symlink_conflict_filter_deleted_and_large_files_without_change
+    partial_staging_tests::refuses_invalid_selections_and_unsafe_headers_without_building_a_patch
+    partial_staging_tests::reports_a_clean_repository_as_empty
+    partial_staging_tests::reports_a_real_rename_with_unicode_and_spaces_and_stages_its_new_side_by_hunk
+    partial_staging_tests::stages_a_hunk_of_a_non_utf8_name_with_quote_path_off
+    partial_staging_tests::stages_a_removed_line_without_its_addition_and_unstages_one_added_line
+    partial_staging_tests::stages_and_unstages_end_of_file_lines_one_by_one_and_refuses_gluing_two_lines
+    partial_staging_tests::stages_and_unstages_one_hunk_of_two_in_either_order
+    partial_staging_tests::stages_and_unstages_single_lines_of_adjacent_removals_and_additions
+    partial_staging_tests::stages_content_and_keeps_the_index_mode_on_a_mode_change
+    partial_staging_tests::stages_single_lines_of_crlf_content_with_autocrlf_false_and_true
+    partial_staging_tests::stages_untracked_and_intent_to_add_files_line_by_line
+    partial_staging_tests::unstages_part_of_a_new_file_without_a_head_and_refuses_all_of_it
+    pull::tests::asks_for_a_new_confirmation_when_the_remote_moved_since_shown
+    pull::tests::blocks_index_and_branch_writers_only_while_a_pull_runs
+    pull::tests::cancels_a_hanging_fetch_and_leaves_the_branch
+    pull::tests::cancels_only_before_the_fast_forward_starts
+    pull::tests::fast_forwards_exactly_to_the_fetched_id_and_touches_nothing_else
+    pull::tests::honours_the_signature_policy_and_reports_git_refusing
+    pull::tests::keeps_configured_prune_off_and_other_branches_and_tags_untouched
+    pull::tests::keeps_untracked_and_ignored_files_git_would_overwrite
+    pull::tests::never_updates_submodules_even_when_configured_to
+    pull::tests::overrides_pull_and_merge_settings_that_would_widen_the_fast_forward
+    pull::tests::pulls_the_branch_of_a_linked_worktree
+    pull::tests::pulls_through_a_custom_single_refspec
+    pull::tests::refuses_a_confirmation_of_another_id_or_after_the_repository_changed
+    pull::tests::refuses_a_page_whose_tokens_or_upstream_changed_since_shown
+    pull::tests::refuses_after_the_fetch_when_the_repository_changed_meanwhile
+    pull::tests::refuses_an_upstream_deleted_on_the_remote_even_with_its_tracking_ref_left
+    pull::tests::refuses_before_the_fetch_what_it_cannot_pull_safely
+    pull::tests::reports_an_authentication_failure_without_any_secret
+    pull::tests::reports_up_to_date_and_ahead_without_running_git_merge
+    pull::tests::runs_hooks_and_reports_what_git_reached
+    push::tests::cancelled_push_rechecks_its_frozen_destination_without_retrying
+    push::tests::client_hook_and_server_refusals_do_not_advance_the_remote
+    push::tests::confirmed_push_runs_hook_in_live_worktree_and_sends_only_confirmed_ref
+    push::tests::confirmed_push_stays_pinned_if_hook_changes_destination_and_branch
+    push::tests::credential_helper_is_frozen_and_its_stderr_stays_private
+    push::tests::distinct_fetch_url_does_not_get_a_tracking_ref_from_the_push_destination
+    push::tests::force_confirmation_requires_exact_name_and_normal_refuses_divergence
+    push::tests::force_with_lease_requires_exact_confirmation_and_refuses_a_moved_ref
+    push::tests::frozen_transport_ignores_temporary_rewrites_additional_urls_and_includes
+    push::tests::graph_analysis_ignores_replace_and_refuses_grafts_shallow_and_missing_objects
+    push::tests::graph_analysis_never_fetches_missing_promisor_objects
+    push::tests::http_push_can_be_interrupted_after_the_pack_request_starts
+    push::tests::normal_push_refuses_unborn_detached_and_missing_remote_history
+    push::tests::observation_and_confirmation_bind_full_snapshot_and_exact_remote_ref
+    push::tests::preview_is_local_redacted_and_rejects_ambiguous_destinations
+    push::tests::preview_refuses_mirror_custom_vcs_and_unsupported_signing
+    push::tests::publication_uses_empty_lease_and_sets_upstream_only_on_request
+    push::tests::push_observation_never_follows_http_redirects_and_omits_raw_errors
+    push::tests::push_slot_excludes_sync_and_index_writers_until_drop
+    push::tests::tag_publication::cancelled_tag_publication_is_rechecked_at_its_frozen_destination_without_retry
+    push::tests::tag_publication::concurrent_remote_tag_creation_is_never_replaced_or_claimed
+    push::tests::tag_publication::existing_remote_tags_are_reported_or_refused_without_any_push
+    push::tests::tag_publication::http_tag_publication_can_be_interrupted_without_leaking_the_url
+    push::tests::tag_publication::tag_publication_holds_the_shared_network_slot_and_blocks_repository_switch
+    push::tests::tag_publication::tag_publication_refuses_ambiguous_or_unsupported_transports_and_hides_secrets
+    push::tests::tag_publication::tag_publication_sends_only_the_exact_lightweight_and_signed_tag_objects
+    push::tests::tag_publication::tag_publication_snapshot_is_bound_to_the_tag_the_repository_and_the_transport
+    push::tests::tag_publication::tag_publication_stays_pinned_when_a_hook_moves_the_tag_and_redirects_the_remote
+    push::tests::tracking_hook_refusal_preserves_push_success_and_skips_upstream
+    push::tests::worktree_push_url_is_captured_with_the_worktree_identity
+    regression_tests::a_clean_non_merge_state_still_refuses_an_empty_commit
+    regression_tests::a_commit_does_not_wait_for_a_process_its_hook_left_running
+    regression_tests::a_hook_rejecting_a_large_message_still_reports_its_own_output
+    regression_tests::a_non_utf8_commit_draft_does_not_block_opening
+    regression_tests::a_terminal_commit_does_not_leave_a_stale_draft
+    regression_tests::commits_a_merge_whose_resolved_index_equals_head
+    regression_tests::never_runs_a_repository_configured_fsmonitor_command
+    regression_tests::never_runs_a_repository_configured_signature_program
+    regression_tests::only_the_opened_repository_is_accepted_by_commands
+    regression_tests::opens_a_repository_with_thousands_of_long_references
+    regression_tests::reads_the_identity_from_included_config_files
+    regression_tests::repository_cannot_switch_while_pull_or_push_runs
+    regression_tests::resolves_a_both_deleted_conflict
+    regression_tests::stops_a_git_process_that_never_finishes
+    regression_tests::tag_checkout_is_refused_while_a_fetch_pull_or_push_runs
+    remotes::tests::adds_remotes_with_every_accepted_url_form
+    remotes::tests::checks_existing_remotes_whose_names_gitmiro_would_not_create
+    remotes::tests::detects_namespace_collisions_and_leftovers
+    remotes::tests::edits_urls_and_keeps_every_other_setting_byte_for_byte
+    remotes::tests::keeps_shell_syntax_literal
+    remotes::tests::lists_nothing_in_a_repository_without_remotes
+    remotes::tests::lists_urls_refspecs_refs_scopes_and_prune_settings
+    remotes::tests::masks_the_urls_git_prints_after_an_insteadof_rewrite
+    remotes::tests::never_sends_a_stored_secret_and_never_stores_a_masked_value
+    remotes::tests::never_shows_a_url_named_by_a_setting_the_removal_lists
+    remotes::tests::reads_refspecs_as_git_does
+    remotes::tests::redacts_user_info_query_and_fragment
+    remotes::tests::refuses_edits_it_cannot_make_without_loss
+    remotes::tests::refuses_every_mutation_on_a_stale_token
+    remotes::tests::refuses_invalid_names_and_urls
+    remotes::tests::refuses_removals_whose_effects_are_not_bounded
+    remotes::tests::removes_exactly_what_the_confirmation_showed
+    remotes::tests::reports_a_finished_action_whose_outcome_was_lost
+    remotes::tests::reports_a_partial_add_as_it_is
+    remotes::tests::reports_a_removal_git_stopped_part_way
+    remotes::tests::tells_included_entries_from_the_repository_config
+    remotes::tests::tells_names_windows_can_store
+    reveal::tests::a_deleted_or_renamed_away_file_opens_its_closest_existing_folder
+    reveal::tests::a_missing_parent_folder_opens_the_repository_root
+    reveal::tests::a_nested_repository_listed_with_a_slash_is_selected_itself
+    reveal::tests::a_package_folder_is_shown_not_launched
+    reveal::tests::an_unreadable_item_is_an_error_not_a_deleted_file
+    reveal::tests::falls_back_to_the_folder_then_reports_a_missing_file_manager
+    reveal::tests::keeps_spaces_accents_unicode_and_commas_in_one_argument
+    reveal::tests::never_changes_the_index_the_worktree_or_git_files
+    reveal::tests::never_follows_a_link_out_of_the_repository
+    reveal::tests::refuses_paths_that_leave_the_repository_before_starting_anything
+    reveal::tests::reports_names_the_os_cannot_represent
+    reveal::tests::selects_files_and_directories_in_their_folder
+    settings::tests::a_corrupt_or_truncated_file_gives_defaults_and_is_kept_on_save
+    settings::tests::a_custom_theme_must_match_the_kotlin_format_exactly
+    settings::tests::a_custom_theme_survives_a_restart_with_the_kotlin_keys
+    settings::tests::a_custom_theme_without_its_colors_is_never_saved
+    settings::tests::a_failed_write_keeps_the_old_file
+    settings::tests::a_file_from_a_newer_version_is_never_replaced
+    settings::tests::a_version_1_file_keeps_its_theme_and_is_migrated_on_the_next_save
+    settings::tests::an_interrupted_save_leaves_the_previous_settings
+    settings::tests::an_unreadable_file_is_reported_and_never_replaced
+    settings::tests::an_unwritable_config_folder_is_reported
+    settings::tests::first_launch_gives_defaults_and_writes_nothing
+    settings::tests::kotlin_and_gitnuro_folders_are_left_alone
+    settings::tests::saved_settings_survive_a_restart
+    settings::tests::the_page_must_send_a_complete_known_settings_object
+    tags::tests::a_failing_post_checkout_hook_reports_the_detached_head_it_left
+    tags::tests::a_missing_promisor_blob_is_not_fetched_by_the_checkout
+    tags::tests::a_reference_transaction_hook_can_reject_preparation_without_installing_the_tag
+    tags::tests::a_reference_transaction_hook_refusing_head_is_reported_without_claiming_a_rollback
+    tags::tests::a_tag_moved_after_preparation_is_stale_and_the_old_commit_is_not_checked_out
+    tags::tests::checks_out_lightweight_and_annotated_tags_on_their_exact_commits_keeping_files_and_refs
+    tags::tests::concurrent_lightweight_creation_has_one_atomic_winner
+    tags::tests::creates_exact_lightweight_and_annotated_targets_then_deletes_by_ref_oid
+    tags::tests::creation_refuses_a_symbolic_tag_introduced_after_preparation_without_touching_its_target
+    tags::tests::creation_snapshot_is_bound_to_the_repository_identity
+    tags::tests::creation_uses_the_prepared_commit_even_after_head_moves
+    tags::tests::delete_ref_replaced_by_a_symbolic_ref_keeps_the_branch_untouched
+    tags::tests::deletes_a_packed_direct_tag_by_its_direct_object_id
+    tags::tests::dirty_index_or_worktree_blocks_the_checkout
+    tags::tests::explicit_signing_never_leaves_an_unsigned_tag_when_the_signer_is_missing
+    tags::tests::explicitly_signed_ssh_tag_is_reported_as_present_and_verifies_when_tooling_exists
+    tags::tests::force_sign_annotated_still_allows_explicit_lightweight_tags
+    tags::tests::force_sign_policy_alone_refuses_an_unchecked_choice_without_installing_a_ref
+    tags::tests::head_or_local_files_changed_after_preparation_are_stale
+    tags::tests::listing_missing_promisor_tag_objects_does_not_fetch_them
+    tags::tests::lists_and_creates_tags_in_a_sha256_repository
+    tags::tests::lists_lightweight_annotated_nested_tree_and_blob_without_conflating_objects
+    tags::tests::no_checkout_without_the_prepared_token
+    tags::tests::operations_in_progress_detached_orphans_and_hidden_layouts_block_the_checkout
+    tags::tests::prepared_transactions_refuse_valid_and_dangling_symbolic_tags_without_changing_targets
+    tags::tests::prepared_verification_failure_aborts_and_releases_the_ref_lock
+    tags::tests::preserves_non_utf8_annotations_as_lossy_display_and_marks_them
+    tags::tests::refuses_symbolic_tag_targets_for_prepare_and_delete
+    tags::tests::rejects_stale_creation_policy_incompatible_names_and_sha256_length_mismatch
+    tags::tests::replace_refs_block_the_checkout
+    tags::tests::replace_refs_do_not_change_tag_object_type_or_target_oid
+    tags::tests::reports_missing_objects_and_symbolic_refs_as_unavailable
+    tags::tests::signature_presence_requires_an_armor_block_and_policy_changes_stale_the_preparation
+    tags::tests::stale_delete_does_not_remove_a_moved_ref
+    tags::tests::tree_blob_unresolved_and_symbolic_tags_cannot_be_prepared
+    tags::tests::untracked_or_ignored_files_in_the_way_are_never_overwritten
+    tests::caps_reader_output_and_reports_truncation
+    tests::commits_only_staged_changes_amends_previous_commit_and_persists_draft
+    tests::drops_incomplete_rename_from_capped_status_output
+    tests::history_includes_unmerged_branches_and_peels_annotated_tags
+    tests::kills_the_whole_process_group_of_a_clone
+    tests::lays_out_merge_lanes_and_preserves_lane_state_across_pages
+    tests::paginates_commits_without_dropping_the_next_page_marker
+    tests::pagination_only_accepts_full_commit_ids
+    tests::pagination_stays_on_the_head_captured_when_repository_opens
+    tests::parses_nul_delimited_git_log_records
+    tests::parses_porcelain_v2_staged_unstaged_untracked_conflict_and_rename_paths
+    tests::preserves_non_utf8_paths_and_marks_capped_status_output
+    tests::rejects_invalid_graph_cursors_before_git_is_called
+    tests::rejects_malformed_porcelain_v2_records
+    tests::reports_a_clear_error_for_a_directory_without_a_git_repository
+    tests::resolves_conflicts_by_exact_requested_side
+    tests::returns_hook_stderr_and_keeps_commit_draft_on_rejection
+    tests::stages_only_the_requested_literal_status_path
+    tests::unborn_branch_is_not_reported_as_detached_head
+    tests::unstages_a_new_file_without_a_head_and_keeps_worktree_content
+
+failures:
+
+---- fetch::tests::honours_custom_negative_and_forced_refspecs_atomically stdout ----
+
+thread 'fetch::tests::honours_custom_negative_and_forced_refspecs_atomically' (110091) panicked at src/fetch_tests.rs:536:5:
+assertion `left == right` failed: tmp/x excluded by the negative refspec
+  left: ["refs/remotes/origin/HEAD", "refs/remotes/origin/gone", "refs/remotes/origin/keep", "refs/remotes/origin/main", "refs/remotes/origin/pinned"]
+ right: ["refs/remotes/origin/gone", "refs/remotes/origin/keep", "refs/remotes/origin/main", "refs/remotes/origin/pinned"]
+
+---- fetch::tests::fetches_one_remote_and_reports_each_ref_change stdout ----
+
+thread 'fetch::tests::fetches_one_remote_and_reports_each_ref_change' (109824) panicked at src/fetch_tests.rs:249:5:
+assertion `left == right` failed
+  left: [RefChange { refname: "refs/remotes/origin/HEAD", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/gone", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/keep", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/main", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/tmp/x", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }]
+ right: [RefChange { refname: "refs/remotes/origin/gone", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/keep", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/main", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }, RefChange { refname: "refs/remotes/origin/tmp/x", old_id: None, new_id: Some("20af1a8211d38b918fc4b28b7382bd0a1f6552c4") }]
+
+---- fetch::tests::cancels_the_running_fetch_and_starts_no_other stdout ----
+
+thread 'fetch::tests::cancels_the_running_fetch_and_starts_no_other' (109717) panicked at src/fetch_tests.rs:897:5:
+assertion `left == right` failed
+  left: 5
+ right: 4
+
+---- pull::tests::refuses_diverged_and_unrelated_histories_but_reports_the_fetch stdout ----
+
+thread 'pull::tests::refuses_diverged_and_unrelated_histories_but_reports_the_fetch' (122586) panicked at src/pull_tests.rs:331:5:
+assertion `left == right` failed
+  left: 2
+ right: 1
+
+
+failures:
+    fetch::tests::cancels_the_running_fetch_and_starts_no_other
+    fetch::tests::fetches_one_remote_and_reports_each_ref_change
+    fetch::tests::honours_custom_negative_and_forced_refspecs_atomically
+    pull::tests::refuses_diverged_and_unrelated_histories_but_reports_the_fetch
+
+test result: FAILED. 338 passed; 4 failed; 1 ignored; 0 measured; 0 filtered out; finished in 21.22s
+
+error: test failed, to rerun pass `--lib`

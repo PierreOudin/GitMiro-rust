@@ -7,8 +7,9 @@
 //! with separate arguments, `--` before the name, and with options that override every setting able to widen what it
 //! writes: the checked refspecs given explicitly with `--refmap=` (the configured ones are ignored), `--no-tags`,
 //! `--no-prune-tags`, `--prune` or `--no-prune` as asked, `--upload-pack=git-upload-pack`, `--no-recurse-submodules`,
-//! `--atomic`, no automatic maintenance, and `GIT_ALLOW_PROTOCOL`. What changed is computed from the refs read before
-//! and after each remote, also after a failure or a cancellation; nothing is claimed when they cannot be read.
+//! `--atomic`, no automatic maintenance, `remote.<name>.followRemoteHEAD=never` (GM-105) and `GIT_ALLOW_PROTOCOL`. What
+//! changed is computed from the refs read before and after each remote, also after a failure or a cancellation; nothing
+//! is claimed when they cannot be read.
 
 use crate::{
     CLONE_PROTOCOLS, Collect, MAX_HISTORY_REFS_BYTES, Stop, execute, execute_ok, git_in,
@@ -372,6 +373,9 @@ pub(crate) fn check_fetch_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// The variable that carries `never` to `--config-env=remote.<name>.followRemoteHEAD` (GM-105).
+const FOLLOW_REMOTE_HEAD: &str = "GITMIRO_FOLLOW_REMOTE_HEAD";
+
 /// Git's messages (LC_ALL=C) for a transfer that stalled or a connection that timed out.
 const TIMEOUT_ERRORS: [&str; 3] = ["Operation too slow", "timed out", "Timeout was reached"];
 
@@ -450,6 +454,14 @@ pub(crate) fn fetch_one(
     command
         .arg("-C")
         .arg(root)
+        // GM-105: Git 2.48 and 2.49 also apply followRemoteHEAD (default "create") to refspecs given on the command
+        // line, so they create or move refs/remotes/<name>/HEAD outside the checked refspecs; Git 2.50 limits it to the
+        // configured ones (git c834d1a7). `--config-env` (Git 2.31+) splits at the last '=', so any remote name works,
+        // and adds to the inherited command-line settings after them, so it wins without touching GIT_CONFIG_*.
+        .arg(format!(
+            "--config-env=remote.{name}.followRemoteHEAD={FOLLOW_REMOTE_HEAD}"
+        ))
+        .env(FOLLOW_REMOTE_HEAD, "never")
         .arg("fetch")
         .args([
             "--atomic",
